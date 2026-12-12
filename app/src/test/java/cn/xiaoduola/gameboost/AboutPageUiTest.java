@@ -57,13 +57,13 @@ public class AboutPageUiTest {
     private void capture(View view,int width,int height,String name)throws Exception{layout(view,width,height);Bitmap image=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);NativeRender.draw(view,new Canvas(image));write(image,name);image.recycle();}
     private void within(View view,int width){if(view.getVisibility()!=View.VISIBLE)return;assertTrue(view.getClass()+" left",view.getLeft()>=-1);assertTrue(view.getClass()+" right",view.getRight()<=width+1);if(view instanceof ViewGroup group)for(int i=0;i<group.getChildCount();i++)within(group.getChildAt(i),view.getWidth());}
 
-    @Test public void brandPlaceholdersAndContributorRenderAcrossAppearancesAndWindowSizes()throws Exception{
+    @Test public void brandLinksAndContributorRenderAcrossAppearancesAndWindowSizes()throws Exception{
         for(String mode:new String[]{"light","dark"})for(int[] size:new int[][]{{393,852,1},{320,640,2},{852,393,1}}){
             RuntimeEnvironment.setQualifiers("w"+size[0]+"dp-h"+size[1]+"dp-mdpi");Configuration config=context.getResources().getConfiguration();config.fontScale=size[2];context.getResources().updateConfiguration(config,null);ThemePalette.appearance(context,mode);
             try(var c=Robolectric.buildActivity(AboutActivity.class).create().start().visible()){
                 AboutActivity activity=c.get();View decor=activity.getWindow().getDecorView();String name="about123-"+mode+"-"+size[0]+"x"+size[1]+"-font"+size[2];capture(decor,size[0],size[1],name+"-top");
                 assertNull(decor.findViewWithTag("account_bottom_nav"));assertNotNull(decor.findViewWithTag("about_check_update"));assertEquals("v"+BuildConfig.VERSION_NAME,((TextView)decor.findViewWithTag("about_version")).getText().toString());
-                String copy=text(decor);assertTrue(copy.contains("哆啦？"));assertTrue(copy.contains("@yanbinlti-glitch"));assertFalse(copy.contains("GPL-3.0"));assertFalse(copy.contains("权限说明"));assertTrue(copy.contains("电报群"));assertTrue(copy.contains("t.me/+5KXb21oFz_QwM2I1"));assertFalse(copy.contains("github.com/yanbinlti-glitch/gameboost"));
+                String copy=text(decor);assertTrue(copy.contains("哆啦？"));assertTrue(copy.contains("@yanbinlti-glitch"));assertFalse(copy.contains("GPL-3.0"));assertFalse(copy.contains("权限说明"));assertTrue(copy.contains("电报群"));assertTrue(copy.contains("t.me/+5KXb21oFz_QwM2I1"));assertTrue(copy.contains("github.com/yanbinlti-glitch/gameboost-client"));
                 for(int i=0;i<3;i++)assertNotNull(decor.findViewWithTag("about_link_"+i));
                 ImageView avatar=decor.findViewWithTag("about_contributor_avatar");Bitmap round=Bitmap.createBitmap(avatar.getWidth(),avatar.getHeight(),Bitmap.Config.ARGB_8888);NativeRender.draw(avatar,new Canvas(round));assertEquals(0,Color.alpha(round.getPixel(0,0)));round.recycle();within(activity.content,activity.content.getWidth());
                 ScrollView scroll=first(activity.content.getRootView(),ScrollView.class);scroll.scrollTo(0,activity.content.getHeight());capture(decor,size[0],size[1],name+"-bottom");
@@ -71,10 +71,11 @@ public class AboutPageUiTest {
             }
         }
     }
-    @Test public void projectStaysReservedAndExternalLinksRequireConfirmation()throws Exception{
+    @Test public void projectAndOtherExternalLinksRequireConfirmation()throws Exception{
         ThemePalette.appearance(context,"light");
         try(var c=Robolectric.buildActivity(AboutActivity.class).create().start().visible()){
             AboutActivity activity=c.get();View decor=activity.getWindow().getDecorView();layout(decor,393,852);
+            ReflectionHelpers.callInstanceMethod(activity,"showExternalLink",ReflectionHelpers.ClassParameter.from(String.class,"javascript:alert(1)"));assertNull(ReflectionHelpers.getField(activity,"externalDialog"));
             String projectUrl="https://github.com/yanbinlti-glitch/gameboost-client";
             decor.findViewWithTag("about_link_0").performClick();
             Dialog projectDialog=ReflectionHelpers.getField(activity,"externalDialog");
@@ -85,7 +86,6 @@ public class AboutPageUiTest {
             Intent project=shadowOf(activity).getNextStartedActivity();
             assertEquals(Intent.ACTION_VIEW,project.getAction());
             assertEquals(projectUrl,project.getDataString());
-            ReflectionHelpers.callInstanceMethod(activity,"showExternalLink",ReflectionHelpers.ClassParameter.from(String.class,"javascript:alert(1)"));assertNull(ReflectionHelpers.getField(activity,"externalDialog"));
             decor.findViewWithTag("about_link_1").performClick();
             Dialog coreDialog=ReflectionHelpers.getField(activity,"externalDialog");
             assertTrue(coreDialog.isShowing());
