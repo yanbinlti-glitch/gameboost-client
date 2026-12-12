@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="GameBoost.RouteSheetMotion" parent="GameBoost.DialogMotion">
+        <item name="android:windowEnterAnimation">@anim/route_sheet_enter</item>
+    </style>
+</resources>

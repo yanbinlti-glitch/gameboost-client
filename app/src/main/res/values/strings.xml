@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">游戏加速</string>
+    <string name="exit_ip_value">出口 IP：%1$s</string>
+    <string name="exit_unchecked">未检测</string>
+    <string name="overlay_title">小哆啦 · 游戏护航</string>
+    <string name="overlay_permission_title">开启游戏悬浮窗</string>
+    <string name="overlay_permission_message">开启后可在游戏内查看连接状态、接收节点维护提醒，并切换谷歌内购数据。也可以跳过，继续使用游戏加速。</string>
+    <string name="permission_enable">前往开启</string>
+    <string name="permission_skip">暂时跳过</string>
+    <string name="permission_unavailable">系统未提供此设置入口，请在应用设置中开启</string>
+    <string name="overlay_bubble_description">小哆啦游戏悬浮球，点击展开，拖动调整位置</string>
+    <string name="overlay_collapse">收起</string>
+    <string name="overlay_close">×</string>
+    <string name="overlay_end_game">结束游戏</string>
+    <string name="overlay_end_confirm">再次点击确认结束</string>
+    <string name="overlay_duration">连接时长</string>
+    <string name="overlay_billing">获取谷歌商店数据</string>
+    <string name="overlay_billing_hint">仅用于游戏内购与登录，禁止应用下载</string>
+    <string name="overlay_maintenance_title">节点即将维护</string>
+    <string name="overlay_maintenance_ack">稍后提醒</string>
+    <string name="overlay_maintenance_switch">立即切节点</string>
+    <string name="overlay_maintenance_hint">切换会重新连接并更换出口，请在本局结束后操作。</string>
+    <string name="overlay_switch_unavailable">维护状态已更新，请展开面板查看</string>
+    <string name="overlay_maintenance_notification">节点即将维护 · 请在本局结束后重连</string>
+    <string name="overlay_home_connected">游戏与谷歌服务按规则加速\n内购开关可在悬浮窗调整</string>
+    <string name="overlay_home_maintenance">节点即将维护\n请在本局结束后重连</string>
+    <string name="overlay_home_idle">加速当前游戏与谷歌内购\n其他应用保持原有网络</string>
+    <string name="overlay_start_game">启动游戏</string>
+    <string name="redeem_checking">兑换中…</string>
+    <string name="redeem_success">兑换成功 · %1$s +%2$d 天\n%3$s</string>
+    <string name="redeem_invalid_format">请输入完整的 16 位卡密，不含 0/O/1/I</string>
+</resources>

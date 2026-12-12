@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Keep the approved bell silhouette and adaptive-icon safe area. -->
+    <group android:scaleX="0.82" android:scaleY="0.82" android:translateX="9.72" android:translateY="9.72">
+        <path android:pathData="M25,55C25,43 32,32 41,27C40,23 42,20 46,20C50,20 53,23 53,26C63,26 73,30 79,37C64,38 42,46 25,55Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear"
+                    android:startX="24" android:startY="20" android:endX="82" android:endY="84"
+                    android:startColor="#5365F6" android:centerColor="#237FF4" android:endColor="#36C6EC" />
+            </aapt:attr>
+        </path>
+        <path android:pathData="M26,59C45,47 67,41 82,41C89,41 89,47 84,50C86,65 79,76 65,82L62,66C66,63 65,57 61,55C55,51 50,54 49,58C48,62 51,65 54,66L58,84C44,86 32,80 28,70C19,70 18,63 26,59Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear"
+                    android:startX="24" android:startY="20" android:endX="82" android:endY="84"
+                    android:startColor="#5365F6" android:centerColor="#237FF4" android:endColor="#36C6EC" />
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

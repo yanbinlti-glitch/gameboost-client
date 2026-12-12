@@ -1,0 +1,160 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="32dp"
+    android:viewportWidth="90" android:viewportHeight="60">
+    <!-- Thirteen alternating stripes; the 3:2 viewport matches the app's flag cards. -->
+    <path android:fillColor="#FFFFFF" android:pathData="M0,0h90v60h-90z" />
+    <path android:fillColor="#B22234" android:pathData="M0,0h90v4.6154h-90z M0,9.2308h90v4.6154h-90z M0,18.4615h90v4.6154h-90z M0,27.6923h90v4.6154h-90z M0,36.9231h90v4.6154h-90z M0,46.1538h90v4.6154h-90z M0,55.3846h90v4.6154h-90z" />
+    <path android:fillColor="#3C3B6E" android:pathData="M0,0h36v32.3077h-36z" />
+    <!-- Nine rows of stars alternate 6 / 5, totaling 50 five-point stars. -->
+    <group android:name="star_01" android:translateX="3" android:translateY="3.2308">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_02" android:translateX="9" android:translateY="3.2308">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_03" android:translateX="15" android:translateY="3.2308">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_04" android:translateX="21" android:translateY="3.2308">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_05" android:translateX="27" android:translateY="3.2308">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_06" android:translateX="33" android:translateY="3.2308">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_07" android:translateX="6" android:translateY="6.4615">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_08" android:translateX="12" android:translateY="6.4615">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_09" android:translateX="18" android:translateY="6.4615">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_10" android:translateX="24" android:translateY="6.4615">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_11" android:translateX="30" android:translateY="6.4615">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_12" android:translateX="3" android:translateY="9.6923">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_13" android:translateX="9" android:translateY="9.6923">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_14" android:translateX="15" android:translateY="9.6923">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_15" android:translateX="21" android:translateY="9.6923">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_16" android:translateX="27" android:translateY="9.6923">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_17" android:translateX="33" android:translateY="9.6923">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_18" android:translateX="6" android:translateY="12.9231">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_19" android:translateX="12" android:translateY="12.9231">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_20" android:translateX="18" android:translateY="12.9231">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_21" android:translateX="24" android:translateY="12.9231">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_22" android:translateX="30" android:translateY="12.9231">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_23" android:translateX="3" android:translateY="16.1538">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_24" android:translateX="9" android:translateY="16.1538">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_25" android:translateX="15" android:translateY="16.1538">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_26" android:translateX="21" android:translateY="16.1538">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_27" android:translateX="27" android:translateY="16.1538">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_28" android:translateX="33" android:translateY="16.1538">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_29" android:translateX="6" android:translateY="19.3846">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_30" android:translateX="12" android:translateY="19.3846">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_31" android:translateX="18" android:translateY="19.3846">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_32" android:translateX="24" android:translateY="19.3846">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_33" android:translateX="30" android:translateY="19.3846">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_34" android:translateX="3" android:translateY="22.6154">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_35" android:translateX="9" android:translateY="22.6154">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_36" android:translateX="15" android:translateY="22.6154">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_37" android:translateX="21" android:translateY="22.6154">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_38" android:translateX="27" android:translateY="22.6154">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_39" android:translateX="33" android:translateY="22.6154">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_40" android:translateX="6" android:translateY="25.8462">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_41" android:translateX="12" android:translateY="25.8462">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_42" android:translateX="18" android:translateY="25.8462">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_43" android:translateX="24" android:translateY="25.8462">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_44" android:translateX="30" android:translateY="25.8462">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_45" android:translateX="3" android:translateY="29.0769">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_46" android:translateX="9" android:translateY="29.0769">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_47" android:translateX="15" android:translateY="29.0769">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_48" android:translateX="21" android:translateY="29.0769">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_49" android:translateX="27" android:translateY="29.0769">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+    <group android:name="star_50" android:translateX="33" android:translateY="29.0769">
+        <path android:fillColor="#FFFFFF" android:pathData="M0,-1.5L0.3368,-0.4635L1.4266,-0.4635L0.5449,0.1771L0.8817,1.2135L0,0.5729L-0.8817,1.2135L-0.5449,0.1771L-1.4266,-0.4635L-0.3368,-0.4635z" />
+    </group>
+</vector>

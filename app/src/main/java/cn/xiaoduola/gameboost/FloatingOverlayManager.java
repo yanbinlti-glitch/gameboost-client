@@ -1,0 +1,519 @@
+package cn.xiaoduola.gameboost;
+
+import android.animation.ValueAnimator;
+import android.content.ComponentCallbacks;
+import android.content.Context;
+import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.graphics.Insets;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import java.util.Locale;
+
+/** One small application-overlay window owned by one VPN service generation.
+ * All window operations and animations run on the main looper. */
+final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
+
+
+    static final long IDLE_MS=2500, REMIND_MS=60000;
+    record State(boolean running,long startedAt,String routeName,String connection,
+                 boolean warning,boolean billingEnabled) { }
+    interface Controls {
+        State state();
+        void billing(boolean enabled);
+        void switchNode();
+        void endGame();
+        default void startGame() {}
+    }
+    private final Context context;
+    private final Controls controls;
+    private final WindowManager windows;
+    private final Handler handler=new Handler(Looper.getMainLooper());
+    private FrameLayout root;
+    private BellBubble bubble;
+    private ScrollView card;
+    private TextView duration,status,connection,warningIcon,endGame,channelDot;
+    private LinearLayout warning;
+    private Switch billing;
+    private WindowManager.LayoutParams params;
+    private final Rect area=new Rect();
+    private ValueAnimator pulse,snap,reveal;
+    private OverlayEntryAnimation entry;
+    private boolean entryPlayed;
+    private boolean requested,closed,registered,expanded,dockedRight,rendering,wasWarning,dragging;
+    private float ballX,ballY,downX,downY,originX,originY;
+    private long remindAt;
+    private long endConfirmUntil;
+    private String lastConnection;
+    private long paletteVersion=ThemePalette.revision();
+    private final ThemePalette.Listener paletteListener=this::refresh;
+    private float hidden;
+    private boolean touchedHidden;
+    private final Runnable resetEnd=() -> {
+        endConfirmUntil=0;
+        if (endGame!=null) endGame.setText(R.string.overlay_end_game);
+    };
+    private final Runnable tick=this::update;
+    private final Runnable idle=() -> {
+        if (root!=null && !expanded && !dragging) {
+            dock();
+            animateHidden(1);
+        }
+    };
+
+    FloatingOverlayManager(Context context,Controls controls) {
+        this.context=context; this.controls=controls;
+        windows=context.getSystemService(WindowManager.class);
+    }
+
+    void start() {
+        if (Looper.myLooper()!=Looper.getMainLooper()) { handler.post(this::start); return; }
+        if (closed) return;
+        requested=true;
+        if (!registered) { context.registerComponentCallbacks(this);ThemePalette.listen(paletteListener); registered=true; }
+        handler.removeCallbacks(tick);
+        update();
+    }
+
+    void refresh() {
+        handler.post(() -> { if (requested && !closed) { handler.removeCallbacks(tick); update(); } });
+    }
+
+    /** Called only after the existing ready-gated game launch has been dispatched. */
+    void gameEntered() {
+        if (Looper.myLooper()!=Looper.getMainLooper()) { handler.post(this::gameEntered); return; }
+        if (closed||entryPlayed||entry!=null) return;
+        if (root==null||!controls.state().running()||controls.state().warning()||!UiMotion.enabled()) return;
+        startEntryWindow();
+    }
+    private void startEntryWindow(){
+        handler.removeCallbacks(idle);
+        if(reveal!=null){reveal.cancel();reveal=null;}if(snap!=null){snap.cancel();snap=null;}
+        hidden=0;expanded=false;root.setAlpha(1);relayout();root.setVisibility(View.INVISIBLE);
+        entry=new OverlayEntryAnimation(context,area,ballX+dp(21),ballY+dp(21),()->{
+            // Interrupted/hidden entrances must remain eligible on the next explicit launch.
+            entryPlayed=entry!=null&&entry.completedNormally();
+            entry=null;
+            if(root!=null&&!closed&&requested){root.setVisibility(View.VISIBLE);relayout();scheduleIdle();}
+        });
+        if(!entry.start()){entry=null;root.setVisibility(View.VISIBLE);scheduleIdle();}
+    }
+    private void cancelEntry(boolean showBubble){
+        if(entry!=null){entry.close();entry=null;}
+        if(showBubble&&root!=null)root.setVisibility(View.VISIBLE);
+    }
+
+    private void update() {
+        if (!requested || closed) return;
+        if(root!=null&&paletteVersion!=ThemePalette.revision()){
+            boolean open=expanded;float x=ballX,y=ballY;long confirm=endConfirmUntil;detach();paletteVersion=ThemePalette.revision();attach();expanded=open;ballX=x;ballY=y;endConfirmUntil=confirm;
+            if(confirm>SystemClock.elapsedRealtime()){endGame.setText(R.string.overlay_end_confirm);handler.postDelayed(resetEnd,confirm-SystemClock.elapsedRealtime());}relayout();
+        }
+        State state=controls.state();
+        if (!state.running()) { close(); return; }
+        try {
+            if (Settings.canDrawOverlays(context)) {
+                if (root==null) attach();
+                render(state);
+            } else detach();
+        } catch (RuntimeException ignored) {
+            // OEM overlay restrictions or permission revocation never stop the VPN.
+            detach();
+        }
+        if (requested && !closed) handler.postDelayed(tick,1000);
+    }
+
+    private int dp(float value) { return Math.round(value*context.getResources().getDisplayMetrics().density); }
+    private GradientDrawable shape(int color,int stroke) {
+        GradientDrawable background=new GradientDrawable(); background.setColor(color);
+        background.setCornerRadius(dp(18)); background.setStroke(dp(1),stroke); return background;
+    }
+    private TextView text(int resource,int size,int color,boolean bold) {
+        TextView value=new TextView(context); value.setText(resource); value.setTextSize(size); value.setTextColor(color);
+        value.setIncludeFontPadding(false);
+        if (bold) value.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        value.setLineSpacing(dp(2),1); return value;
+    }
+    private TextView button(int resource,String tag,Runnable click) {
+        TextView value=text(resource,14,ThemePalette.current().text,true); value.setGravity(Gravity.CENTER);
+        value.setPadding(dp(10),dp(8),dp(10),dp(8)); value.setMinHeight(dp(48));
+        value.setBackground(shape(ThemePalette.tonal(ThemePalette.C_223A8170),ThemePalette.tonal(ThemePalette.C_554BE3B0))); value.setTag(tag);
+        value.setOnClickListener(v -> { wake(); click.run(); }); return value;
+    }
+    private void gap(LinearLayout parent,int height) {
+        parent.addView(new View(context),new LinearLayout.LayoutParams(1,dp(height)));
+    }
+    @android.annotation.SuppressLint("RtlHardcoded") // x/y use physical display coordinates for docking.
+    private void attach() {
+        root=new OverlayRoot(context);
+        bubble=new BellBubble(context);
+        bubble.setTag("overlay_bubble");
+        bubble.setContentDescription(context.getString(R.string.overlay_bubble_description));
+        bubble.setOnClickListener(v -> { wake(); expanded=!expanded; relayout(); scheduleIdle(); });
+        root.addView(bubble,new FrameLayout.LayoutParams(dp(42),dp(42)));
+        card=new ElasticScrollView(context); card.setTag("overlay_panel");
+        card.setBackground(ThemePalette.current().dark?GlassStyle.surface(context,20,GlassStyle.NORMAL):shape(ThemePalette.tonal(ThemePalette.C_E60D1B26),ThemePalette.tonal(ThemePalette.C_384BE3B0)));card.setElevation(dp(6));if(ThemePalette.current().dark)GlassStyle.softShadow(card,3);
+        LinearLayout content=new LinearLayout(context); content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(12),dp(8),dp(12),dp(10)); card.addView(content);
+        LinearLayout header=new LinearLayout(context); header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView miniBell=new RoundBrandIcon(context);miniBell.setTag("overlay_brand_icon");miniBell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams brandParams=new LinearLayout.LayoutParams(dp(28),dp(28));brandParams.setMarginEnd(dp(8));header.addView(miniBell,brandParams);
+        TextView heading=new GradientBrandTitle(context);heading.setText(R.string.overlay_title);heading.setTextSize(14);heading.setTypeface(Typeface.DEFAULT,Typeface.BOLD);heading.setIncludeFontPadding(false);heading.setTag("overlay_brand_title");heading.setGravity(Gravity.CENTER_VERTICAL);heading.setMaxLines(1);heading.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);header.addView(heading,new LinearLayout.LayoutParams(0,dp(36),1));
+        TextView collapse=button(R.string.overlay_close,"overlay_collapse",() -> {
+            expanded=false; relayout(); scheduleIdle();
+        });
+        collapse.setContentDescription(context.getString(R.string.overlay_collapse));
+        collapse.setMinHeight(0); collapse.setPadding(0,0,0,0); collapse.setTextSize(24);
+        collapse.setBackground(shape(ThemePalette.tonal(ThemePalette.C_144BE3B0),ThemePalette.tonal(ThemePalette.C_244BE3B0)));
+        header.addView(collapse,new LinearLayout.LayoutParams(dp(36),dp(36))); content.addView(header);
+        gap(content,6);
+        status=new TextView(context); status.setTextSize(14); status.setTextColor(ThemePalette.current().text);
+        status.setIncludeFontPadding(false);status.setGravity(Gravity.CENTER_VERTICAL);
+        status.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        status.setTag("overlay_status"); content.addView(status);
+        gap(content,6);
+        LinearLayout metrics=new LinearLayout(context); metrics.setGravity(Gravity.CENTER_VERTICAL);
+        metrics.setPadding(dp(8),dp(6),dp(8),dp(6)); metrics.setBackground(shape(ThemePalette.tonal(ThemePalette.C_163A8170),ThemePalette.tonal(ThemePalette.C_244BE3B0)));
+        channelDot=new TextView(context); channelDot.setText("●"); channelDot.setTextSize(10); channelDot.setTextColor(ThemePalette.current().accent);
+        channelDot.setIncludeFontPadding(false);channelDot.setGravity(Gravity.CENTER);
+        boolean large=context.getResources().getConfiguration().fontScale>1.3f;
+        if(large)metrics.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout modeRow=new LinearLayout(context);modeRow.setGravity(Gravity.CENTER_VERTICAL);modeRow.addView(channelDot,new LinearLayout.LayoutParams(dp(15),-2));
+        connection=new TextView(context); connection.setTextSize(12); connection.setTextColor(ThemePalette.current().accent);
+        connection.setIncludeFontPadding(false);connection.setGravity(Gravity.CENTER_VERTICAL);
+        connection.setMaxLines(2);modeRow.addView(connection,new LinearLayout.LayoutParams(0,-2,1));
+        metrics.addView(modeRow,large?new LinearLayout.LayoutParams(-1,-2):new LinearLayout.LayoutParams(0,-2,1));
+        duration=new TextView(context); duration.setTextSize(19); duration.setTextColor(ThemePalette.current().text);
+        duration.setIncludeFontPadding(false);duration.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        duration.setMaxLines(1);
+        duration.setAutoSizeTextTypeUniformWithConfiguration(12,19,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        duration.setTypeface(Typeface.MONOSPACE); duration.setTag("overlay_duration");
+        duration.setContentDescription(context.getString(R.string.overlay_duration));
+        metrics.addView(duration,new LinearLayout.LayoutParams(
+                large?-1:dp(100),dp(40))); content.addView(metrics);
+        gap(content,6);
+        billing=new Switch(context); billing.setText(R.string.overlay_billing); billing.setTextSize(14);
+        billing.setIncludeFontPadding(false);billing.setGravity(Gravity.CENTER_VERTICAL);
+        billing.setTextColor(ThemePalette.current().text); billing.setMinHeight(dp(48)); billing.setTag("overlay_billing");
+        billing.setThumbTintList(new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_checked},{}},new int[]{ThemePalette.current().accent,ThemePalette.current().muted}));
+        billing.setOnCheckedChangeListener((view,enabled) -> { if (!rendering) controls.billing(enabled); });
+        content.addView(billing);
+        content.addView(text(R.string.overlay_billing_hint,12,ThemePalette.current().muted,false));
+        warning=new LinearLayout(context); warning.setOrientation(LinearLayout.VERTICAL); warning.setTag("overlay_warning");
+        warning.setPadding(dp(10),dp(8),dp(10),dp(8)); warning.setBackground(shape(ThemePalette.tonal(ThemePalette.C_20FFB300),ThemePalette.tonal(ThemePalette.C_55FFB300)));
+        warningIcon=text(R.string.overlay_maintenance_title,14,ThemePalette.WARNING,true); warning.addView(warningIcon);
+        gap(warning,4); warning.addView(text(R.string.overlay_maintenance_hint,12,ThemePalette.WARNING,false));
+        LinearLayout actions=new LinearLayout(context);
+        actions.addView(button(R.string.overlay_maintenance_ack,"overlay_ack",() -> {
+            remindAt=SystemClock.elapsedRealtime()+REMIND_MS;
+            expanded=false; relayout(); scheduleIdle();
+        }),new LinearLayout.LayoutParams(0,-2,1));
+        actions.addView(button(R.string.overlay_maintenance_switch,"overlay_switch_node",controls::switchNode),new LinearLayout.LayoutParams(0,-2,1));
+        warning.addView(actions); content.addView(warning,5);
+        gap(content,8);
+        endGame=button(R.string.overlay_end_game,"overlay_end_game",() -> {
+            long now=SystemClock.elapsedRealtime();
+            if (endConfirmUntil>now) {
+                resetEnd.run(); controls.endGame();
+                if (root!=null) close();
+            } else {
+                endConfirmUntil=now+3000;
+                endGame.setText(R.string.overlay_end_confirm);
+                handler.removeCallbacks(resetEnd); handler.postDelayed(resetEnd,3000);
+            }
+        });
+        endGame.setBackground(shape(ThemePalette.alpha(ThemePalette.ERROR,.12f),ThemePalette.alpha(ThemePalette.ERROR,.4f))); endGame.setTextColor(ThemePalette.ERROR);
+        LinearLayout bottomActions=new LinearLayout(context);bottomActions.setTag("overlay_bottom_actions");
+        TextView startGame=button(R.string.overlay_start_game,"overlay_start_game",()->{controls.startGame();expanded=false;relayout();scheduleIdle();});
+        startGame.setMaxLines(1);startGame.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);endGame.setMaxLines(1);endGame.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        startGame.setTextColor(ThemePalette.current().accent);startGame.setBackground(GlassStyle.pill(context,ThemePalette.current().accent));
+        LinearLayout.LayoutParams left=new LinearLayout.LayoutParams(0,-2,1);left.setMargins(0,0,dp(5),0);bottomActions.addView(startGame,left);
+        LinearLayout.LayoutParams right=new LinearLayout.LayoutParams(0,-2,1);right.setMargins(dp(5),0,0,0);bottomActions.addView(endGame,right);content.addView(bottomActions);
+        new PaletteWidgets().apply(card);
+        root.addView(card);
+        params=new WindowManager.LayoutParams(dp(42),dp(42),WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        params.gravity=Gravity.TOP|Gravity.LEFT;
+        params.setTitle(context.getString(R.string.overlay_title));
+        readArea();
+        dockedRight=StartupSettings.preferences(context).getBoolean("overlay_dock_right",true);
+        hidden=0; lastConnection=null;
+        ballX=dockedRight?area.right-dp(42):area.left;
+        float fraction=StartupSettings.preferences(context).getFloat("overlay_y_fraction",.25f);
+        ballY=area.top+Math.max(0,Math.min(1,fraction))*Math.max(0,area.height()-dp(42));
+        params.x=Math.round(ballX); params.y=Math.round(ballY);
+        windows.addView(root,params);
+        relayout();
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            pulse=ValueAnimator.ofFloat(.35f,1); pulse.setDuration(1400);
+            pulse.setRepeatCount(ValueAnimator.INFINITE); pulse.setRepeatMode(ValueAnimator.REVERSE);
+            pulse.addUpdateListener(value -> {
+                if(!UiMotion.enabled()){
+                    if(bubble!=null){bubble.pulse=1;bubble.invalidate();}
+                    if(warningIcon!=null)warningIcon.setAlpha(1);if(channelDot!=null)channelDot.setAlpha(1);
+                    value.cancel();return;
+                }
+                if (bubble!=null) { bubble.pulse=(float)value.getAnimatedValue(); bubble.invalidate(); }
+                if (warningIcon!=null) warningIcon.setAlpha(wasWarning?.6f+.4f*(float)value.getAnimatedValue():1);
+                if (channelDot!=null) channelDot.setAlpha(.45f+.55f*(float)value.getAnimatedValue());
+            }); pulse.start();
+        }
+        scheduleIdle();
+    }
+
+    private void render(State state) {
+        rendering=true;
+        try { billing.setChecked(state.billingEnabled()); }
+        finally { rendering=false; }
+        duration.setText(duration(SystemClock.elapsedRealtime(),state.startedAt()));
+        status.setText(state.routeName());
+        connection.setText(state.connection());
+        boolean phoenix=lastConnection!=null && !lastConnection.equals(state.connection())
+                && (state.connection().contains("不死鸟") || state.connection().contains("备选")
+                    || state.connection().contains("恢复") || state.connection().contains("探路"));
+        lastConnection=state.connection();
+        if (phoenix) { expanded=true; wake(); }
+        if (entry!=null&&(phoenix||state.warning()||!UiMotion.enabled())) cancelEntry(true);
+        warning.setVisibility(state.warning()?View.VISIBLE:View.GONE);
+        bubble.warning=state.warning(); bubble.invalidate();
+        if (state.warning()) {
+            if (!wasWarning || (remindAt>0 && SystemClock.elapsedRealtime()>=remindAt)) {
+                expanded=true; remindAt=SystemClock.elapsedRealtime()+REMIND_MS; wake();
+            }
+        } else remindAt=0;
+        wasWarning=state.warning();
+        relayout();
+    }
+
+    static String duration(long now,long startedAt) {
+        long seconds=Math.max(0,now-startedAt)/1000;
+        return String.format(Locale.ROOT,"%02d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60);
+    }
+    static int clamp(int value,int start,int end) { return Math.max(start,Math.min(value,Math.max(start,end))); }
+
+    private void readArea() {
+        if (Build.VERSION.SDK_INT>=30) {
+            var metrics=windows.getMaximumWindowMetrics(); area.set(metrics.getBounds());
+            Insets inset=metrics.getWindowInsets().getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+            area.set(area.left+inset.left,area.top+inset.top,area.right-inset.right,area.bottom-inset.bottom);
+        } else {
+            DisplayMetrics metrics=new DisplayMetrics(); windows.getDefaultDisplay().getRealMetrics(metrics);
+            area.set(0,0,metrics.widthPixels,metrics.heightPixels);
+            WindowInsets inset=root==null?null:root.getRootWindowInsets();
+            if (inset!=null) area.set(inset.getStableInsetLeft(),inset.getStableInsetTop(),
+                    area.right-inset.getStableInsetRight(),area.bottom-inset.getStableInsetBottom());
+        }
+        if (area.width()<=0 || area.height()<=0) {
+            DisplayMetrics metrics=context.getResources().getDisplayMetrics();
+            area.set(0,0,metrics.widthPixels,metrics.heightPixels);
+        }
+    }
+
+    @android.annotation.SuppressLint("RtlHardcoded") // Ball side is a physical left/right screen edge.
+    private void relayout() {
+        if (root==null) return;
+        readArea();
+        int size=dp(42),gap=dp(6),width=expanded?Math.max(size+1,Math.min(dp(372),area.width()-dp(8))):Math.round(size-hidden*dp(26));
+boolean entering=expanded&&card.getVisibility()!=View.VISIBLE;card.setVisibility(expanded?View.VISIBLE:View.GONE);if(entering)UiMotion.enter(card);
+        FrameLayout.LayoutParams ballLayout=new FrameLayout.LayoutParams(size,size,Gravity.TOP|(dockedRight?Gravity.RIGHT:Gravity.LEFT));
+        if (!expanded) { ballLayout.gravity=Gravity.TOP|Gravity.LEFT; ballLayout.leftMargin=dockedRight?0:width-size; }
+        bubble.setLayoutParams(ballLayout);
+        FrameLayout.LayoutParams cardLayout=new FrameLayout.LayoutParams(Math.max(1,width-size-gap),-2);
+        cardLayout.leftMargin=dockedRight?0:size+gap; card.setLayoutParams(cardLayout);
+        root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(Math.max(size,area.height()),View.MeasureSpec.AT_MOST));
+        params.width=width; params.height=Math.max(size,root.getMeasuredHeight());
+        params.x=!expanded && hidden>0 ? (dockedRight?area.right-width:area.left)
+                :clamp(Math.round(ballX)-(expanded&&dockedRight?width-size:0),area.left,area.right-width);
+        params.y=clamp(Math.round(ballY),area.top,area.bottom-params.height);
+        if (expanded || hidden==0) ballX=params.x+(expanded&&dockedRight?width-size:0);
+        ballY=params.y;
+        if (root.isAttachedToWindow()) windows.updateViewLayout(root,params);
+    }
+
+    private boolean touch(View view,MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                touchedHidden=hidden>0; wake(); if (snap!=null) snap.cancel();
+                downX=event.getRawX(); downY=event.getRawY(); originX=ballX; originY=ballY;
+                dragging=false; return true;
+            case MotionEvent.ACTION_MOVE:
+                float dx=event.getRawX()-downX,dy=event.getRawY()-downY;
+                if (event.getPointerCount()==1 && (dragging || Math.hypot(dx,dy)>ViewConfiguration.get(context).getScaledTouchSlop())) {
+                    dragging=true; expanded=false;
+                    moveTo(originX+dx,originY+dy);
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+                if (dragging) {
+                    dragging=false;
+                    if (touchedHidden && (dockedRight?event.getRawX()<downX:event.getRawX()>downX)) {
+                        expanded=true; relayout();
+                    } else dock();
+                } else view.performClick();
+                scheduleIdle(); return true;
+            case MotionEvent.ACTION_CANCEL:
+                dragging=false; dock(); scheduleIdle(); return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                dragging=true; return true; // A second finger never activates the panel.
+            default: return true;
+        }
+    }
+
+    private void moveTo(float x,float y) {
+        ballX=clamp(Math.round(x),area.left,area.right-dp(42));
+        ballY=clamp(Math.round(y),area.top,area.bottom-dp(42)); relayout();
+    }
+    private void dock() {
+        dockedRight=ballX+dp(21)>=area.exactCenterX();
+        float destination=dockedRight?area.right-dp(42):area.left;
+        if (!ValueAnimator.areAnimatorsEnabled()) moveTo(destination,ballY);
+        else {
+            snap=ValueAnimator.ofFloat(ballX,destination); snap.setDuration(220);
+            snap.setInterpolator(new DecelerateInterpolator());
+            snap.addUpdateListener(value -> moveTo((float)value.getAnimatedValue(),ballY)); snap.start();
+        }
+        StartupSettings.preferences(context).edit().putBoolean("overlay_dock_right",dockedRight)
+                .putFloat("overlay_y_fraction",(ballY-area.top)/Math.max(1,area.height()-dp(42))).apply();
+    }
+    private void wake() {
+        handler.removeCallbacks(idle);
+        if (root!=null) { animateHidden(0); root.setAlpha(1); }
+    }
+    private void animateHidden(float target) {
+        if (reveal!=null) reveal.cancel();
+        if (!ValueAnimator.areAnimatorsEnabled()) { hidden=target; root.setAlpha(1-.65f*hidden); relayout(); return; }
+        reveal=ValueAnimator.ofFloat(hidden,target); reveal.setDuration(240);
+        reveal.setInterpolator(new DecelerateInterpolator());
+        reveal.addUpdateListener(value -> {
+            hidden=(float)value.getAnimatedValue();
+            if (root!=null) { root.setAlpha(1-.65f*hidden); relayout(); }
+        }); reveal.start();
+    }
+    private void scheduleIdle() {
+        handler.removeCallbacks(idle); if (!expanded) handler.postDelayed(idle,IDLE_MS);
+    }
+
+    private void detach() {
+        cancelEntry(false);
+        handler.removeCallbacks(idle);
+        handler.removeCallbacks(resetEnd); endConfirmUntil=0;
+        if (reveal!=null) { reveal.cancel(); reveal=null; }
+        if (pulse!=null) { pulse.cancel(); pulse=null; }
+        if (snap!=null) { snap.cancel(); snap=null; }
+        if (root!=null) {
+            UiMotion.clear(root);root.animate().cancel();
+            try { windows.removeViewImmediate(root); } catch (RuntimeException ignored) { }
+        }
+        root=null; bubble=null; warningIcon=null; endGame=null; channelDot=null;
+    }
+
+    @Override public void close() {
+        if (Looper.myLooper()!=Looper.getMainLooper()) { handler.post(this::close); return; }
+        closed=true; requested=false;ThemePalette.remove(paletteListener); handler.removeCallbacksAndMessages(null); detach();
+        if (registered) { context.unregisterComponentCallbacks(this); registered=false; }
+    }
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        if (requested && !closed) {
+            // Game startup can rotate after the entrance has already begun. Retarget
+            // and play the full entrance on the final orientation instead of skipping it.
+            boolean pending=entry!=null;
+            detach(); handler.removeCallbacks(tick); update();
+            if(pending&&root!=null&&!closed&&controls.state().running()&&!controls.state().warning()&&UiMotion.enabled())startEntryWindow();
+        }
+    }
+    @Override public void onLowMemory() { }
+
+    private final class OverlayRoot extends FrameLayout {
+        OverlayRoot(Context context) { super(context); }
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            UiMotion.touch(this,event);
+            if (event.getActionMasked()==MotionEvent.ACTION_OUTSIDE && expanded) {
+                expanded=false; relayout(); scheduleIdle(); return true;
+            }
+            return super.dispatchTouchEvent(event);
+        }
+    }
+
+    private class RoundBrandIcon extends ImageView {
+        private final android.graphics.Path iconClip=new android.graphics.Path();
+        RoundBrandIcon(Context context){
+            super(context);setImageDrawable(GlassStyle.brandIcon(context));setImageTintList(null);
+            GradientDrawable background=new GradientDrawable();background.setShape(GradientDrawable.OVAL);
+            background.setColor(ThemePalette.current().dark?ThemePalette.current().surface:0xFFFFFFFF);setBackground(background);
+        }
+        @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
+            super.onSizeChanged(w,h,oldw,oldh);iconClip.reset();iconClip.addCircle(w/2f,h/2f,Math.min(w,h)/2f,android.graphics.Path.Direction.CW);
+        }
+        @Override protected void onDraw(Canvas canvas){int saved=canvas.save();canvas.clipPath(iconClip);super.onDraw(canvas);canvas.restoreToCount(saved);}
+    }
+
+    private final class GradientBrandTitle extends TextView {
+        private android.graphics.Shader gradient;
+        GradientBrandTitle(Context context){super(context);setTextColor(ThemePalette.current().accent);}
+        @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
+            super.onSizeChanged(w,h,oldw,oldh);
+            int[] colors=ThemePalette.current().dark?new int[]{0xFF7999FF,0xFF3B8BFF,0xFF5BD7FF}:new int[]{0xFF5365F6,0xFF237FF4,0xFF36C6EC};
+            gradient=new android.graphics.LinearGradient(0,0,Math.max(1,w),0,colors,null,android.graphics.Shader.TileMode.CLAMP);
+        }
+        @Override protected void onDraw(Canvas canvas){getPaint().setShader(gradient);super.onDraw(canvas);}
+    }
+
+    private final class BellBubble extends RoundBrandIcon {
+        private final Paint ring=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private android.graphics.Shader blueRing,blueGlow;
+        boolean warning;
+        float pulse=1;
+        BellBubble(Context context) {
+            super(context);
+            setElevation(6*getResources().getDisplayMetrics().density); setClipToOutline(true);
+        }
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (event.getActionMasked()==MotionEvent.ACTION_UP && !dragging) {
+                performClick(); scheduleIdle(); return true;
+            }
+            return touch(this,event);
+        }
+        @Override public boolean performClick() { return super.performClick(); }
+        @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
+            super.onSizeChanged(w,h,oldw,oldh);float x=w/2f,y=h/2f;
+            blueRing=new android.graphics.SweepGradient(x,y,new int[]{0xFF5365F6,0xFF237FF4,0xFF36C6EC,0xFF5365F6},null);
+            blueGlow=new android.graphics.RadialGradient(x,y,Math.max(1,Math.min(w,h)/2f),new int[]{0x002B7BFF,0x002B7BFF,0xAA3B8BFF,0x0036C6EC},new float[]{0,.7f,.88f,1},android.graphics.Shader.TileMode.CLAMP);
+        }
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float density=getResources().getDisplayMetrics().density;
+            float light=UiMotion.enabled()?pulse:1,x=getWidth()/2f,y=getHeight()/2f,radius=Math.min(getWidth(),getHeight())/2f;
+            if(!warning){ring.setStyle(Paint.Style.FILL);ring.setShader(blueGlow);ring.setAlpha(Math.round(75+140*light));canvas.drawCircle(x,y,radius,ring);}
+            ring.setStyle(Paint.Style.STROKE);ring.setStrokeWidth(1.6f*density);ring.setShader(warning?null:blueRing);
+            if(warning)ring.setColor(ThemePalette.WARNING);
+            ring.setAlpha(warning?Math.round(255*light):Math.round(170+85*light));canvas.drawCircle(x,y,radius-2.5f*density,ring);ring.setShader(null);
+        }
+    }
+}

@@ -1,0 +1,27 @@
+UI reference artwork, Android 0.4.3 (2026-11-06)
+
+Game catalog artwork by Supercell, sourced from the Supercell ID Rewards game selector.
+The original PNGs are bundled for game identification. GameBoost is not affiliated with Supercell.
+https://id.supercell.com/zh-CN/clashofclans/
+
+reference_coc.png:
+https://id.supercell.com/images/clashofclans/app-icon-clashofclans.png
+
+reference_cr.png:
+https://id.supercell.com/images/clashroyale/app-icon-clashroyale.png
+
+reference_bs.png:
+https://id.supercell.com/images/brawlstars/app-icon-brawlstars.png
+
+reference_hayday.png:
+https://id.supercell.com/images/hayday/app-icon-hayday-2025.png
+
+glass_toolbox.png:
+Built-in imagegen extraction/reconstruction from the approved tools-page concept, with transparent background. The full reference image is not bundled.
+
+Brand bell:
+BrandBellView and ic_bell_foreground.xml preserve the approved two-path GameBoost bell geometry; no generated replacement logo.
+
+Prompts and validation: output/server-check/android-ui-0.4.3/asset-generation.md (development evidence, not bundled).
+
+glass_membership.png: blank champagne-gold texture reconstructed by built-in imagegen from the approved profile concept; all text and the brand emblem are rendered separately by native UI.

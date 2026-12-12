@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.GameBoost.Launch" parent="Theme.GameBoost">
+        <item name="android:windowSplashScreenBackground">@color/launch_background</item>
+        <!-- Keep the same icon-free handoff in both appearances. -->
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_placeholder</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+        <item name="android:windowBackground">@color/launch_background</item>
+    </style>
+</resources>

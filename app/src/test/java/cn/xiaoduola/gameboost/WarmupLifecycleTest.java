@@ -1,0 +1,230 @@
+package cn.xiaoduola.gameboost;
+
+import android.content.Context;
+import android.os.SystemClock;
+import android.view.View;
+import android.widget.TextView;
+import org.json.JSONObject;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.android.controller.ServiceController;
+import org.robolectric.annotation.*;
+import org.robolectric.util.ReflectionHelpers;
+import org.robolectric.shadow.api.Shadow;
+import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
+
+/** Exercises the real Service tick, UI and teardown; native transport and replies are fixtures. */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=35,shadows=WarmupLifecycleTest.NativeTunnel.class)
+public final class WarmupLifecycleTest {
+    @Implements(value=KcpTunnel.class,isInAndroidSdk=false)
+    public static class NativeTunnel {
+        static boolean ready, closed;
+        static int recoveries, renewals;
+        static DeviceClient.Route openedRoute;
+        @Implementation protected void __constructor__(android.net.VpnService service,DeviceClient.Route route,
+                GameCatalog.Game game,android.net.ConnectivityManager.NetworkCallback cellular,
+                TunnelTasks tasks,KcpTunnel.IngressObserver observer) { openedRoute=route; closed=false; }
+        @Implementation protected boolean ready() { return ready; }
+        @Implementation protected boolean closed() { return closed; }
+        @Implementation protected void close() { closed=true; }
+        @Implementation protected long uploadBytes() { return 100; }
+        @Implementation protected long downloadBytes() { return 200; }
+        @Implementation protected String connectionDescription() { return "加速稳定 · 单通道护航"; }
+        @Implementation protected void markConnected(long now) { recoveries++; }
+        @Implementation protected void updateRoute(DeviceClient.Route route) { renewals++; }
+        @Implementation protected void notifyGameStarted() { }
+    }
+    private Context context;
+    private ServiceController<TunnelService> controller;
+    private TunnelService service;
+    private ProbeRunner probes;
+    private boolean probesPaused;
+
+    @Before public void setup() throws Exception {
+        context=RuntimeEnvironment.getApplication();
+        ReflectionHelpers.setStaticField(TunnelService.class,"instance",null);
+        ReflectionHelpers.setStaticField(TunnelService.class,"snapshot",
+                new TunnelService.Snapshot(TunnelService.Phase.CONNECTING,"建立中","coc",81));
+        ReflectionHelpers.setStaticField(AccountClient.class,"cached",new JSONObject());
+        android.content.pm.PackageInfo info=new android.content.pm.PackageInfo();
+        info.packageName=GameCatalog.ALL[0].packageName;
+        info.applicationInfo=new android.content.pm.ApplicationInfo();
+        info.applicationInfo.packageName=info.packageName; info.applicationInfo.enabled=true;
+        shadowOf(context.getPackageManager()).installPackage(info);
+        StartupSettings.preferences(context).edit().putBoolean("overlay_permission_asked",true)
+                .putBoolean("auto_launch_game",false).commit();
+        NativeTunnel.ready=false; NativeTunnel.closed=false; NativeTunnel.recoveries=NativeTunnel.renewals=0;
+        NativeTunnel.openedRoute=null;
+        controller=Robolectric.buildService(TunnelService.class).create(); service=controller.get();
+        probes=ReflectionHelpers.getField(service,"probes");
+        ReflectionHelpers.setField(service,"game",GameCatalog.ALL[0]);
+        ReflectionHelpers.setField(service,"started",true);
+        ReflectionHelpers.setField(service,"nextLeaseAt",Long.MAX_VALUE);
+        ReflectionHelpers.setField(service,"nextNoticeAt",Long.MAX_VALUE);
+        ReflectionHelpers.setField(service,"route",route());
+        ReflectionHelpers.setField(service,"kcp",Shadow.newInstanceOf(KcpTunnel.class));
+    }
+    static DeviceClient.Route route() throws Exception {
+        return new DeviceClient.Route(new JSONObject().put("transport","kcp").put("name","预热测试")
+                .put("endpoint","8.8.8.8:30000").put("address","10.78.0.2/32").put("dns","1.1.1.1")
+                .put("game_package",GameCatalog.ALL[0].packageName).put("expires_at",System.currentTimeMillis()/1000.0+300)
+                .put("kcp",new JSONObject().put("lease_id","1".repeat(32)).put("key","a".repeat(64)).put("mtu",1280)),GameCatalog.ALL[0]);
+    }
+    private void tick() {
+        ReflectionHelpers.callInstanceMethod(service,"tick");
+        if (!probesPaused && TunnelService.status().phase==TunnelService.Phase.WARMING_UP) {
+            try {
+                // Drain the first real cycle, then replace only future reply timing.
+                ReflectionHelpers.<java.util.concurrent.ScheduledExecutorService>getField(probes,"executor")
+                        .submit(() -> {}).get(2,java.util.concurrent.TimeUnit.SECONDS);
+                ReflectionHelpers.<java.util.concurrent.ScheduledFuture<?>>getField(probes,"nextTask").cancel(false);
+                probesPaused=true;
+            } catch (Exception error) { throw new AssertionError(error); }
+        }
+    }
+    private void advance(long ms) { org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(ms)); }
+    private void replies(boolean exit) {
+        TunnelWarmup gate=ReflectionHelpers.getField(probes,"warmup");
+        long now=SystemClock.elapsedRealtime();
+        gate.sample(now-1000,100); gate.sample(now-500,110); gate.sample(now,105);
+        ReflectionHelpers.setField(probes,"exit",exit?"203.0.113.24":"检测中");
+        ReflectionHelpers.setStaticField(ProbeRunner.class,"snapshot",new ProbeRunner.Snapshot(
+                new ProbeStats.Result("105","8","0.0","采样中"),exit?"203.0.113.24":"检测中"));
+    }
+    private void stop() throws Exception {
+        TunnelService.disconnect(context);
+        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+        while (!ReflectionHelpers.<Boolean>getField(service,"localClosed") && System.nanoTime()<deadline) {
+            shadowOf(android.os.Looper.getMainLooper()).idle(); Thread.sleep(5);
+        }
+        assertTrue(ReflectionHelpers.<Boolean>getField(service,"localClosed"));
+    }
+    @After public void cleanup() throws Exception {
+        if (!ReflectionHelpers.<Boolean>getField(service,"localClosed")) stop();
+        controller.destroy();
+        ReflectionHelpers.setStaticField(TunnelService.class,"snapshot",new TunnelService.Snapshot(TunnelService.Phase.IDLE,"idle",null,81));
+    }
+    @Test public void firstReadyWarmsBeforeUiExposesGameThenPublishesMetrics() throws Exception {
+        tick(); assertEquals(TunnelService.Phase.CONNECTING,TunnelService.status().phase);
+        NativeTunnel.ready=true; tick();
+        assertEquals(TunnelService.Phase.WARMING_UP,TunnelService.status().phase);
+        assertTrue(TunnelService.status().active());
+        assertFalse(TunnelService.status().connectedTo(GameCatalog.ALL[0]));
+        try (var activity=Robolectric.buildActivity(MainActivity.class).setup()) {
+            View decor=activity.get().getWindow().getDecorView();
+            assertEquals("连接中...",((TextView)decor.findViewWithTag("game_action")).getText().toString());
+            assertTrue(((TextView)decor.findViewWithTag("home_status")).getText().toString().contains("检测出口"));
+            ReflectionHelpers.callInstanceMethod(activity.get(),"openGame");
+            assertNull(shadowOf(activity.get()).getNextStartedActivity());
+            TunnelService.gameOpened("coc",81);
+            assertFalse(ReflectionHelpers.<Boolean>getField(service,"overlayRequested"));
+            advance(1500); replies(true);
+            assertTrue(ReflectionHelpers.<Boolean>getField(probes,"connected"));
+            assertEquals("before tick","105",ProbeRunner.status().metrics.latency);
+            tick();
+            assertTrue(ReflectionHelpers.<Boolean>getField(probes,"connected"));
+            assertEquals("after tick","105",ProbeRunner.status().metrics.latency);
+            assertEquals(TunnelService.Phase.CONNECTED,TunnelService.status().phase);
+            assertEquals(SystemClock.elapsedRealtime(),(long)ReflectionHelpers.<Long>getField(service,"startedAt"));
+            ReflectionHelpers.callInstanceMethod(activity.get(),"updateHomeState");
+            assertEquals("打开游戏",((TextView)decor.findViewWithTag("game_action")).getText().toString());
+            assertEquals("105 ms",((TextView)decor.findViewWithTag("metric_0")).getText().toString());
+            assertTrue(decor.findViewWithTag("metrics_status").getContentDescription().toString().contains("203.0.113.24"));
+        }
+    }
+    @Test public void slowExitReleasesAtFourSecondsAndPreservesBackgroundProbes() {
+        NativeTunnel.ready=true; tick(); advance(3999); replies(false); tick();
+        assertEquals(TunnelService.Phase.WARMING_UP,TunnelService.status().phase);
+        advance(1);
+        assertEquals("before tick","检测中",ProbeRunner.status().exit);
+        tick();
+        assertEquals(TunnelService.Phase.CONNECTED,TunnelService.status().phase);
+        assertFalse(ReflectionHelpers.<Boolean>getField(probes,"closed"));
+        assertFalse(ReflectionHelpers.<Boolean>getField(probes,"warming"));
+        assertEquals("检测中",ProbeRunner.status().exit);
+    }
+    @Test public void cancelDuringWarmupClosesResourcesAndRejectsLateReadyAndLaunch() throws Exception {
+        NativeTunnel.ready=true; tick();
+        java.net.DatagramSocket socket=new java.net.DatagramSocket();
+        ReflectionHelpers.setField(probes,"activeSocket",socket);
+        ProbeRunner before=probes;
+        stop();
+        assertTrue(socket.isClosed()); assertTrue(NativeTunnel.closed);
+        assertTrue(ReflectionHelpers.<Boolean>getField(before,"closed"));
+        assertTrue(ReflectionHelpers.<java.util.concurrent.ExecutorService>getField(before,"executor").isShutdown());
+        assertTrue(ReflectionHelpers.<java.util.concurrent.ExecutorService>getField(before,"exitExecutor").isShutdown());
+        tick(); TunnelService.gameOpened("coc",81);
+        assertFalse(TunnelService.status().connectedTo(GameCatalog.ALL[0]));
+        assertFalse(ReflectionHelpers.<Boolean>getField(service,"overlayRequested"));
+        assertNull(ReflectionHelpers.getField(service,"kcp"));
+    }
+    @Test public void phoenixRecoveryAndRenewalDoNotRepeatWarmupOrRestartTimer() throws Exception {
+        NativeTunnel.ready=true; tick(); advance(1500); replies(true); tick();
+        long readyAt=ReflectionHelpers.getField(service,"startedAt");
+        NativeTunnel.ready=false; tick();
+        assertEquals(TunnelService.Phase.CONNECTED,TunnelService.status().phase);
+        advance(30000); NativeTunnel.ready=true;
+        Class<?> resultClass=Class.forName(TunnelService.class.getName()+"$LeaseResult");
+        Object renewed=ReflectionHelpers.callConstructor(resultClass,
+                ReflectionHelpers.ClassParameter.from(DeviceClient.Route.class,route()),
+                ReflectionHelpers.ClassParameter.from(Exception.class,null));
+        ReflectionHelpers.setField(service,"leaseResult",renewed);
+        tick();
+        assertEquals(TunnelService.Phase.CONNECTED,TunnelService.status().phase);
+        assertEquals(1,NativeTunnel.recoveries);
+        assertEquals(1,NativeTunnel.renewals);
+        assertEquals(readyAt,(long)ReflectionHelpers.<Long>getField(service,"startedAt"));
+    }
+    @Test public void deadlineWithoutStableRepliesFailsAndClosesInsteadOfHanging() throws Exception {
+        NativeTunnel.ready=true; tick(); advance(4000); tick();
+        assertEquals(TunnelService.Phase.WARMING_UP,TunnelService.status().phase);
+        advance(6000); tick();
+        assertEquals(TunnelService.Phase.STOPPING,TunnelService.status().phase);
+        assertTrue(ReflectionHelpers.<Boolean>getField(probes,"closed"));
+        assertTrue(ReflectionHelpers.<String>getField(service,"failure").contains("预热未通过"));
+        stop();
+    }
+    @Test public void delayedStableRepliesAfterFourSecondsStillOpenTheGate() {
+        NativeTunnel.ready=true; tick(); advance(4500); tick();
+        assertEquals(TunnelService.Phase.WARMING_UP,TunnelService.status().phase);
+        advance(1500); replies(true); tick();
+        assertEquals(TunnelService.Phase.CONNECTED,TunnelService.status().phase);
+    }
+    @Test public void automaticLaunchIsArmedOnlyAtInitialReadinessAndNotOnRecovery() {
+        StartupSettings.setAutoLaunchGame(context,true);
+        tick(); assertFalse(ReflectionHelpers.<Boolean>getField(service,"autoLaunchPending"));
+        NativeTunnel.ready=true; tick();
+        assertFalse(ReflectionHelpers.<Boolean>getField(service,"autoLaunchPending"));
+        advance(2500); replies(true); tick();
+        assertTrue(ReflectionHelpers.<Boolean>getField(service,"autoLaunchPending"));
+        Object owner=new Object();
+        assertTrue(TunnelService.claimAutomaticGameLaunch(context,GameCatalog.ALL[0],81,owner));
+        TunnelService.releaseAutomaticGameLaunch(owner,81,true);
+        NativeTunnel.ready=false; tick(); NativeTunnel.ready=true; tick();
+        assertFalse(ReflectionHelpers.<Boolean>getField(service,"autoLaunchPending"));
+    }
+    @Test public void fullLeaseOpensDirectImmediatelyWithoutRelayReceiptsThenPassesWarmup() throws Exception {
+        var full=ColdStartFailbackTest.route();
+        ReflectionHelpers.setField(service,"route",null);
+        Class<?> resultType=Class.forName(TunnelService.class.getName()+"$LeaseResult");
+        Object result=ReflectionHelpers.callConstructor(resultType,
+                ReflectionHelpers.ClassParameter.from(DeviceClient.Route.class,full),
+                ReflectionHelpers.ClassParameter.from(Exception.class,null));
+        ReflectionHelpers.setField(service,"leaseResult",result);
+        NativeTunnel.ready=true; tick();
+        assertSame(full,NativeTunnel.openedRoute);
+        assertEquals(3,NativeTunnel.openedRoute.endpoints.size());
+        assertEquals("direct",NativeTunnel.openedRoute.endpoints.get(0).kind);
+        assertEquals(TunnelService.Phase.WARMING_UP,TunnelService.status().phase);
+        assertEquals(0,NativeTunnel.recoveries);
+        advance(2500); replies(true); tick();
+        assertEquals(TunnelService.Phase.CONNECTED,TunnelService.status().phase);
+        assertEquals(1,NativeTunnel.recoveries);
+        assertEquals(3,NativeTunnel.openedRoute.endpoints.size());
+    }
+}

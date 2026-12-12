@@ -1,0 +1,72 @@
+diff --git a/mobilev2/mobilev2.go b/mobilev2/mobilev2.go
+--- a/mobilev2/mobilev2.go
++++ b/mobilev2/mobilev2.go
+@@ -16,7 +16,10 @@
+ type EventListener interface {
+ 	OnKernelEvent(kind string, slot int, reason string, atUnixMillis int64)
+ }
+-type Client struct{ inner *kernel.Client }
++type Client struct {
++	inner  *kernel.Client
++	filter *filteredTUN
++}
+ 
+ // NewClient duplicates the TUN descriptor; the host retains ownership of its
+ // original descriptor. policyJSON is required ({} selects transport defaults).
+@@ -45,14 +48,15 @@
+ 	if e != nil {
+ 		return nil, e
+ 	}
+-	cfg := kernel.Config{TUN: tun, LeaseID: id, Key: key, AssignedIP: ip, MTU: mtu, ExpiresAt: time.UnixMilli(expiresAtUnixMillis), Policy: policy}
++	filter := newFilteredTUN(tun, ip, mtu, policy)
++	cfg := kernel.Config{TUN: filter, LeaseID: id, Key: key, AssignedIP: ip, MTU: mtu, ExpiresAt: time.UnixMilli(expiresAtUnixMillis), Policy: policy}
+ 	cfg.OnEvent = listenerCallback(listener)
+ 	c, e := kernel.New(cfg)
+ 	if e != nil {
+-		tun.Close()
++		filter.Close()
+ 		return nil, e
+ 	}
+-	return &Client{c}, nil
++	return &Client{inner: c, filter: filter}, nil
+ }
+ func listenerCallback(l EventListener) func(kernel.Event) {
+ 	if l == nil {
+diff --git a/mobilev2/mobilev2_test.go b/mobilev2/mobilev2_test.go
+--- a/mobilev2/mobilev2_test.go
++++ b/mobilev2/mobilev2_test.go
+@@ -43,7 +43,7 @@
+ 	if e != nil {
+ 		t.Fatal(e)
+ 	}
+-	f := &Client{c}
++	f := &Client{inner: c}
+ 	t.Cleanup(f.Close)
+ 	return f
+ }
+@@ -181,6 +181,7 @@
+ 		t.Error("gomobile-incompatible exported type:", typ)
+ 	}
+ 	check(reflect.TypeOf(NewClient))
++	check(reflect.TypeOf(MigrateDeviceIdentity))
+ 	check(reflect.TypeFor[EventListener]())
+ 	ct := reflect.TypeFor[*Client]()
+ 	methods := []string{}
+@@ -191,7 +192,7 @@
+ 	}
+ 	// Check package syntax as well: added exported functions/types cannot silently
+ 	// escape the reflection registry, including constants/vars with unsafe types.
+-	exports := map[string]bool{"Client": true, "EventListener": true, "NewClient": true}
++	exports := map[string]bool{"Client": true, "EventListener": true, "NewClient": true, "MigrateDeviceIdentity": true}
+ 	fs := token.NewFileSet()
+ 	pkgs, e := parser.ParseDir(fs, ".", func(info os.FileInfo) bool { return !strings.HasSuffix(info.Name(), "_test.go") }, 0)
+ 	if e != nil {
+@@ -224,7 +225,7 @@
+ 			}
+ 		}
+ 	}
+-	if len(methods) != 18 {
++	if len(methods) != 20 {
+ 		t.Fatal("unexpected API count", methods)
+ 	}
+ 	t.Log("gomobile-compatible public methods:", methods)
