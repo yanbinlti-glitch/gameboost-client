@@ -16,7 +16,6 @@ final class GameCatalog {
         Game(String id, String name, String packageName, int artwork, int color) {
             this.id=id; this.name=name; this.packageName=packageName; this.artwork=artwork; this.color=color;
         }
-        boolean canRequestLease() { return !"boombeach".equals(id); }
 
         boolean installed(Context context) {
             try {

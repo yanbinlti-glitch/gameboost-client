@@ -77,7 +77,6 @@ public final class ForwardingUiTest {
     }
     @Test public void manualLaunchTargetsActualConnectedGameOnly() throws Exception {
         for (GameCatalog.Game game:GameCatalog.ALL) {
-            if (!game.canRequestLease()) continue;
             installGame(game,true); setStatus(TunnelService.Phase.CONNECTED,game.id);
             try (ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class).setup()) {
                 MainActivity activity=controller.get(); activity.getWindow().getDecorView().findViewWithTag("game_action").performClick();
@@ -198,6 +197,39 @@ public final class ForwardingUiTest {
         legacy.put("supported_games",org.json.JSONObject.NULL);
         try { GameCatalog.supported(legacy); fail(); } catch (org.json.JSONException expected) { }
     }
+    @Test public void boomBeachStartsOnItsOwnWithMultiGameOff() throws Exception {
+        GameCatalog.Game boom = GameCatalog.find("boombeach");
+        installGame(boom, true);
+        var app = RuntimeEnvironment.getApplication();
+        var prefs = app.getSharedPreferences("prototype", 0);
+        var cached = AccountClient.class.getDeclaredField("cached");
+        cached.setAccessible(true);
+        Object previous = cached.get(null);
+        try (var controller = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity activity = controller.get();
+            View root = activity.getWindow().getDecorView();
+            assertFalse(GameSelection.enabled(prefs));
+            root.findViewWithTag("nav_1").performClick();
+            assertTrue(root.findViewWithTag("game_boombeach").performClick());
+            assertSame(boom, GameSelection.savedPrimary(prefs));
+            assertEquals(boom.name, ((TextView) root.findViewWithTag("selected_game_name")).getText());
+
+            cached.set(null, new org.json.JSONObject().put("account_device_id", "test")
+                    .put("account", new org.json.JSONObject()));
+            AccountClient.select(activity, new org.json.JSONObject().put("id", "test-route").put("name", "测试线路"));
+            root.findViewWithTag("game_action").performClick();
+            activity.onRequestPermissionsResult(102, new String[]{"android.permission.POST_NOTIFICATIONS"},
+                    new int[]{android.content.pm.PackageManager.PERMISSION_GRANTED});
+            activity.onActivityResult(101, android.app.Activity.RESULT_OK, null);
+            android.content.Intent request = shadowOf(app).getNextStartedService();
+            assertNotNull(request);
+            assertEquals(boom.id, request.getStringExtra("game_id"));
+            assertArrayEquals(new String[0], request.getStringArrayExtra("secondary_game_ids"));
+        } finally {
+            cached.set(null, previous);
+        }
+    }
+
     @Test public void multiGamePickerPersistsRolesAndAddsOnlyTheSecondaryListToTheServiceIntent() {
         GameCatalog.Game primary = GameCatalog.ALL[1];
         GameCatalog.Game boom = GameCatalog.find("boombeach");
@@ -226,7 +258,7 @@ public final class ForwardingUiTest {
             Dialog dialog = ShadowDialog.getLatestDialog();
             View view = dialog.getWindow().getDecorView();
             var main = (android.widget.RadioGroup) view.findViewWithTag("multi_game_primary");
-            assertNull(main.findViewWithTag(boom));
+            assertTrue(main.findViewWithTag(boom).isEnabled());
             var primaryCard = (android.widget.RadioButton) main.findViewWithTag(primary);
             assertNotNull(primaryCard.getCompoundDrawablesRelative()[0]);
             assertNotNull(primaryCard.getCompoundDrawablesRelative()[2]);

@@ -15,8 +15,8 @@ record GameSelection(GameCatalog.Game primary, List<GameCatalog.Game> secondary)
     private static final String SECONDARY = "multi_game_secondary";
 
     GameSelection {
-        if (primary == null || GameCatalog.find(primary.id) != primary || !primary.canRequestLease())
-            throw new IllegalArgumentException("请选择可独立加速的主游戏");
+        if (primary == null || GameCatalog.find(primary.id) != primary)
+            throw new IllegalArgumentException("请选择支持的游戏");
         List<GameCatalog.Game> ordered = new ArrayList<>();
         for (GameCatalog.Game game : GameCatalog.ALL)
             if (game != primary && secondary.contains(game)) ordered.add(game);
@@ -26,7 +26,7 @@ record GameSelection(GameCatalog.Game primary, List<GameCatalog.Game> secondary)
     static GameCatalog.Game savedPrimary(SharedPreferences preferences) {
         int fallback = Math.max(0, Math.min(GameCatalog.ALL.length - 1, preferences.getInt("game", 0)));
         GameCatalog.Game saved = GameCatalog.find(preferences.getString("game_id", GameCatalog.ALL[fallback].id));
-        return saved != null && saved.canRequestLease() ? saved : GameCatalog.ALL[0];
+        return saved != null ? saved : GameCatalog.ALL[0];
     }
 
     static boolean enabled(SharedPreferences preferences) {

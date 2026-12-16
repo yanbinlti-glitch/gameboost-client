@@ -330,7 +330,6 @@ public final class TunnelConfigTest {
     @Test public void everyGameCapturesOnlyThatGameAndTheDiagnosticClient() throws Exception {
         VpnService service = Robolectric.buildService(VpnService.class).create().get();
         for (GameCatalog.Game game : GameCatalog.ALL) {
-            if (!game.canRequestLease()) continue;
             PackageInfo installed = new PackageInfo();
             installed.packageName = game.packageName;
             installed.applicationInfo = new ApplicationInfo();
@@ -377,7 +376,11 @@ public final class TunnelConfigTest {
         Object config = ReflectionHelpers.getField(TunnelConfig.build(service, route, selection), "mConfig");
         assertEquals(List.of(primary.packageName, service.getPackageName(), boom.packageName),
                 ReflectionHelpers.getField(config, "allowedApplications"));
-        assertThrows(IllegalArgumentException.class, () -> new GameSelection(boom, List.of(primary)));
+        GameSelection boomPrimary = new GameSelection(boom, List.of(primary));
+        DeviceClient.Route boomRoute = new DeviceClient.Route(lease(boom), boom);
+        Object reversed = ReflectionHelpers.getField(TunnelConfig.build(service, boomRoute, boomPrimary), "mConfig");
+        assertEquals(List.of(boom.packageName, service.getPackageName(), primary.packageName),
+                ReflectionHelpers.getField(reversed, "allowedApplications"));
         shadowOf(service.getPackageManager()).removePackage(boom.packageName);
         assertThrows(IllegalStateException.class, () -> TunnelConfig.build(service, route, selection));
     }

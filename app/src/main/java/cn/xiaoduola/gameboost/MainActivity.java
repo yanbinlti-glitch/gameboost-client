@@ -495,10 +495,8 @@ public final class MainActivity extends Activity {
             }
             if (multi) {
                 if (primary) clickable(item, () -> navigate(0,0));
-            } else if (target.canRequestLease()) {
-                clickable(item, () -> chooseGame(index));
             } else {
-                clickable(item, () -> showMessage("海岛奇兵", "打开右上角的多游戏加速开关，即可将海岛奇兵选为次游戏。"));
+                clickable(item, () -> chooseGame(index));
             }
             parent.addView(item);
             gap(parent, 16);
@@ -520,7 +518,6 @@ public final class MainActivity extends Activity {
         RadioGroup main = new RadioGroup(this);
         main.setTag("multi_game_primary");
         for (GameCatalog.Game target : GameCatalog.ALL) {
-            if (!target.canRequestLease()) continue;
             RadioButton option = new RadioButton(this);
             option.setId(View.generateViewId());
             option.setTag(target);

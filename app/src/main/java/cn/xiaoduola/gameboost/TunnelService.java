@@ -248,7 +248,7 @@ public final class TunnelService extends VpnService {
         }));
     }
     static synchronized void connect(Context context, GameCatalog.Game game) {
-        if (game == null || GameCatalog.find(game.id) != game || !game.canRequestLease()) return;
+        if (game == null || GameCatalog.find(game.id) != game) return;
         connect(context, new GameSelection(game, java.util.Collections.emptyList()), false);
     }
     static synchronized void connect(Context context, GameSelection games) {
@@ -403,7 +403,7 @@ public final class TunnelService extends VpnService {
             if (game!=null) publish(Phase.FAILED, "前台连接启动失败，请检查 VPN 授权");
             stopSelf(); return START_NOT_STICKY;
         }
-        if (game==null || !game.canRequestLease() || generation!=snapshot.generation || snapshot.phase!=Phase.CONNECTING) {
+        if (game==null || generation!=snapshot.generation || snapshot.phase!=Phase.CONNECTING) {
             stopSelfResult(id); return START_NOT_STICKY;
         }
         games = GameSelection.fromIds(game, intent.getStringArrayExtra("secondary_game_ids"));
