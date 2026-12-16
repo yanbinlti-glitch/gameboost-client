@@ -16,6 +16,8 @@ final class GameCatalog {
         Game(String id, String name, String packageName, int artwork, int color) {
             this.id=id; this.name=name; this.packageName=packageName; this.artwork=artwork; this.color=color;
         }
+        boolean canRequestLease() { return !"boombeach".equals(id); }
+
         boolean installed(Context context) {
             try {
                 ApplicationInfo info=context.getPackageManager().getApplicationInfo(packageName,0);
@@ -27,7 +29,8 @@ final class GameCatalog {
         new Game("coc","部落冲突","com.supercell.clashofclans",R.drawable.reference_coc,ThemePalette.C_FFE5A735),
         new Game("cr","皇室战争","com.supercell.clashroyale",R.drawable.reference_cr,ThemePalette.C_FF4487F5),
         new Game("bs","荒野乱斗","com.supercell.brawlstars",R.drawable.reference_bs,ThemePalette.C_FF9B6DE4),
-        new Game("hayday","卡通农场","com.supercell.hayday",R.drawable.reference_hayday,0xFF69AB40)
+        new Game("hayday","卡通农场","com.supercell.hayday",R.drawable.reference_hayday,0xFF69AB40),
+        new Game("boombeach","海岛奇兵","com.supercell.boombeach",R.drawable.reference_boombeach,0xFF3983B1)
     };
     static Game find(String id) {
         for (Game game:ALL) if (game.id.equals(id)) return game;

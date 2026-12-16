@@ -23,13 +23,20 @@ import static org.robolectric.Shadows.shadowOf;
 public final class WarmupLifecycleTest {
     @Implements(value=KcpTunnel.class,isInAndroidSdk=false)
     public static class NativeTunnel {
-        static boolean ready, closed;
+        static boolean ready, closed, retryAvailable;
+        static int retries;
         static int recoveries, renewals;
         static DeviceClient.Route openedRoute;
         @Implementation protected void __constructor__(android.net.VpnService service,DeviceClient.Route route,
-                GameCatalog.Game game,android.net.ConnectivityManager.NetworkCallback cellular,
+                GameSelection games,android.net.ConnectivityManager.NetworkCallback cellular,
                 TunnelTasks tasks,KcpTunnel.IngressObserver observer) { openedRoute=route; closed=false; }
         @Implementation protected boolean ready() { return ready; }
+        @Implementation protected boolean initialPathReady() { return ready; }
+        @Implementation protected boolean retryInitialPath() { retries++; return retryAvailable; }
+        @Implementation protected NetworkRecovery.Status networkStatus(long now) {
+            return ready ? new NetworkRecovery.Status(NetworkRecovery.Stage.NORMAL, NetworkRecovery.WIFI)
+                    : new NetworkRecovery.Status(NetworkRecovery.Stage.WAITING, 0);
+        }
         @Implementation protected boolean closed() { return closed; }
         @Implementation protected void close() { closed=true; }
         @Implementation protected long uploadBytes() { return 100; }
@@ -58,11 +65,13 @@ public final class WarmupLifecycleTest {
         shadowOf(context.getPackageManager()).installPackage(info);
         StartupSettings.preferences(context).edit().putBoolean("overlay_permission_asked",true)
                 .putBoolean("auto_launch_game",false).commit();
-        NativeTunnel.ready=false; NativeTunnel.closed=false; NativeTunnel.recoveries=NativeTunnel.renewals=0;
+        NativeTunnel.ready=false; NativeTunnel.closed=false; NativeTunnel.retryAvailable=false;
+        NativeTunnel.recoveries=NativeTunnel.renewals=NativeTunnel.retries=0;
         NativeTunnel.openedRoute=null;
         controller=Robolectric.buildService(TunnelService.class).create(); service=controller.get();
         probes=ReflectionHelpers.getField(service,"probes");
         ReflectionHelpers.setField(service,"game",GameCatalog.ALL[0]);
+        ReflectionHelpers.setField(service,"games",new GameSelection(GameCatalog.ALL[0],java.util.Collections.emptyList()));
         ReflectionHelpers.setField(service,"started",true);
         ReflectionHelpers.setField(service,"nextLeaseAt",Long.MAX_VALUE);
         ReflectionHelpers.setField(service,"nextNoticeAt",Long.MAX_VALUE);
@@ -168,6 +177,8 @@ public final class WarmupLifecycleTest {
         long readyAt=ReflectionHelpers.getField(service,"startedAt");
         NativeTunnel.ready=false; tick();
         assertEquals(TunnelService.Phase.CONNECTED,TunnelService.status().phase);
+        assertEquals(NetworkRecovery.Stage.WAITING,TunnelService.status().networkStatus.stage());
+        assertFalse(NativeTunnel.closed);
         advance(30000); NativeTunnel.ready=true;
         Class<?> resultClass=Class.forName(TunnelService.class.getName()+"$LeaseResult");
         Object renewed=ReflectionHelpers.callConstructor(resultClass,
@@ -189,6 +200,45 @@ public final class WarmupLifecycleTest {
         assertTrue(ReflectionHelpers.<String>getField(service,"failure").contains("预热未通过"));
         stop();
     }
+    @Test public void initialPlatformTimeoutSchedulesOnlyOneNetworkRetry() throws Exception {
+        ReflectionHelpers.setField(service,"route",null);
+        Class<?> type=Class.forName(TunnelService.class.getName()+"$LeaseResult");
+        Object timeout=ReflectionHelpers.callConstructor(type,
+                ReflectionHelpers.ClassParameter.from(DeviceClient.Route.class,null),
+                ReflectionHelpers.ClassParameter.from(Exception.class,new java.net.SocketTimeoutException()));
+        ReflectionHelpers.setField(service,"leaseResult",timeout);
+        tick();
+        assertEquals(TunnelService.Phase.CONNECTING,TunnelService.status().phase);
+        assertEquals(R.string.network_start_checking,TunnelService.status().startupNotice);
+        assertTrue(ReflectionHelpers.<Boolean>getField(service,"controlRetried"));
+
+        ReflectionHelpers.setField(service,"leaseResult",timeout);
+        tick();
+        assertEquals(TunnelService.Phase.STOPPING,TunnelService.status().phase);
+        assertTrue(ReflectionHelpers.<String>getField(service,"failure").contains("连接平台超时"));
+        stop();
+    }
+
+    @Test public void initialPathTimeoutRetriesOnceWithinTheSameTunnel() {
+        NativeTunnel.retryAvailable=true;
+        Object shared=ReflectionHelpers.getField(service,"kcp");
+        tick();
+        advance(15000);
+        tick();
+        assertEquals(1,NativeTunnel.retries);
+        assertEquals(R.string.network_start_retry,TunnelService.status().startupNotice);
+        assertSame(shared,ReflectionHelpers.getField(service,"kcp"));
+        assertEquals(TunnelService.Phase.CONNECTING,TunnelService.status().phase);
+        assertFalse(NativeTunnel.closed);
+
+        NativeTunnel.ready=true; tick();
+        advance(2500); replies(true); tick();
+        assertEquals(TunnelService.Phase.CONNECTED,TunnelService.status().phase);
+        assertEquals(0,TunnelService.status().startupNotice);
+        assertEquals(NetworkRecovery.WIFI,TunnelService.status().networkStatus.network());
+        assertSame(shared,ReflectionHelpers.getField(service,"kcp"));
+    }
+
     @Test public void delayedStableRepliesAfterFourSecondsStillOpenTheGate() {
         NativeTunnel.ready=true; tick(); advance(4500); tick();
         assertEquals(TunnelService.Phase.WARMING_UP,TunnelService.status().phase);

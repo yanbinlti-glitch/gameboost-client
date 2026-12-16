@@ -1,6 +1,8 @@
 package cn.xiaoduola.gameboost;
 
 import android.content.Context;
+import android.content.res.Resources;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Path;
 import android.graphics.RectF;
@@ -12,11 +14,17 @@ final class GameIconView extends ImageView {
     private final Path clip=new Path();
     GameIconView(Context context){super(context);setScaleType(ScaleType.CENTER_CROP);}
     void setArtwork(int resource){
-        BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
-        BitmapFactory.decodeResource(getResources(),resource,options);
-        int target=Math.max(192,Math.round(64*getResources().getDisplayMetrics().density));options.inSampleSize=1;
+        int target=Math.max(192,Math.round(64*getResources().getDisplayMetrics().density));
+        setImageBitmap(loadArtwork(getResources(),resource,target));
+    }
+    static Bitmap loadArtwork(Resources resources,int resource,int target){
+        BitmapFactory.Options options=new BitmapFactory.Options();
+        options.inJustDecodeBounds=true;
+        BitmapFactory.decodeResource(resources,resource,options);
+        options.inSampleSize=1;
         while(options.outWidth/(options.inSampleSize*2)>=target)options.inSampleSize*=2;
-        options.inJustDecodeBounds=false;setImageBitmap(BitmapFactory.decodeResource(getResources(),resource,options));
+        options.inJustDecodeBounds=false;
+        return BitmapFactory.decodeResource(resources,resource,options);
     }
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
         super.onSizeChanged(w,h,oldw,oldh);float radius=12*getResources().getDisplayMetrics().density;

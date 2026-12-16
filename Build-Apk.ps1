@@ -1,10 +1,11 @@
-param(
+﻿param(
     [switch]$Lint,
     [switch]$Test,
     [switch]$Offline,
     [string]$QaOutput,
     [string]$ToolsRoot,
-    [string]$ApkOutput
+    [string]$ApkOutput,
+    [switch]$Release
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,6 +43,9 @@ New-Item -ItemType Directory -Path $env:ANDROID_USER_HOME -Force | Out-Null
 $projectKeyRoot = Join-Path $projectRoot '.tools'
 New-Item -ItemType Directory -Force -Path $projectKeyRoot | Out-Null
 $debugKeystore = Join-Path $projectKeyRoot 'debug.keystore'
+if ($Release -and -not (Test-Path -LiteralPath $debugKeystore -PathType Leaf)) {
+    throw 'Release builds require the existing client signing key in .tools/debug.keystore.'
+}
 if (-not (Test-Path -LiteralPath $debugKeystore) -and (Test-Path -LiteralPath (Join-Path $toolsRoot 'debug.keystore'))) {
     Copy-Item -LiteralPath (Join-Path $toolsRoot 'debug.keystore') -Destination $debugKeystore
 }
@@ -50,9 +54,11 @@ if (-not (Test-Path -LiteralPath $debugKeystore)) {
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the local debug signing key.' }
 }
 
-$gradleArgs = @('--no-daemon', '--console=plain', 'assembleDebug')
+$variant = if ($Release) { 'Release' } else { 'Debug' }
+$gradleArgs = @('--no-daemon', '--console=plain', "assemble$variant")
+if ($Release) { $gradleArgs += '-PuseExistingAppSigning=true' }
 if ($Offline) { $gradleArgs += '--offline' }
-if ($Lint) { $gradleArgs += 'lintDebug' }
+if ($Lint) { $gradleArgs += "lint$variant" }
 if ($Test) { $gradleArgs += 'writeClientTestRuntime' }
 $portableGradle = Join-Path $toolsRoot 'gradle-8.11.1\bin\gradle.bat'
 
@@ -98,9 +104,13 @@ try {
     }
 }
 
-$apkPath = Join-Path $projectRoot 'app\build\outputs\apk\debug\app-debug.apk'
-$outputFolder = if ($ApkOutput) { [IO.Path]::GetFullPath($ApkOutput) } else { Join-Path $projectRoot 'output\apk' }
+$variantFolder = $variant.ToLowerInvariant()
+$apkPath = Join-Path $projectRoot "app/build/outputs/apk/$variantFolder/app-$variantFolder.apk"
+$outputFolder = if ($ApkOutput) { [IO.Path]::GetFullPath($ApkOutput) }
+    else { Join-Path $projectRoot "安装包/v$clientVersion" }
 New-Item -ItemType Directory -Path $outputFolder -Force | Out-Null
-$outputApk = Join-Path $outputFolder "gameboost-$clientVersion-debug.apk"
+$apkName = if ($Release) { "GameBoost-v$clientVersion-android.apk" }
+    else { "gameboost-$clientVersion-debug.apk" }
+$outputApk = Join-Path $outputFolder $apkName
 Copy-Item -LiteralPath $apkPath -Destination $outputApk -Force
 Write-Output "APK: $outputApk"

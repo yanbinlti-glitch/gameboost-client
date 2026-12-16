@@ -55,8 +55,8 @@ public class PointsStoreTest {
             Intent next=Shadows.shadowOf(a).getNextStartedActivity();assertNotNull(next);assertEquals(ScStoreActivity.class.getName(),next.getComponent().getClassName());assertEquals("points",next.getStringExtra(ScStorePage.DESTINATION_EXTRA));assertEquals(157,next.getLongExtra("generation",-1));
         }
     }
-    @Test public void disconnectedPointsEntryDoesNotOpenBrowser(){
-        connection=null;for(String tag:new String[]{"points_store_card","player_support_card"})try(var host=Robolectric.buildActivity(MainActivity.class,tools()).setup()){
+    @Test public void disconnectedToolsEntriesDoNotOpenBrowser(){
+        connection=null;for(String tag:new String[]{"points_store_card","player_support_card","ip_purity_card"})try(var host=Robolectric.buildActivity(MainActivity.class,tools()).setup()){
             MainActivity a=host.get();a.getWindow().getDecorView().findViewWithTag(tag).performClick();settle(1000);Dialog dialog=ShadowDialog.getLatestDialog();assertTrue(texts(dialog.getWindow().getDecorView()).contains("尚未连接到节点"));assertNull(Shadows.shadowOf(a).getNextStartedActivity());dialog.dismiss();
         }
     }
@@ -66,7 +66,33 @@ public class PointsStoreTest {
             Intent next=Shadows.shadowOf(a).getNextStartedActivity();assertNotNull(next);assertEquals("support",next.getStringExtra(ScStorePage.DESTINATION_EXTRA));assertEquals(ScStoreActivity.class.getName(),next.getComponent().getClassName());
         }
     }
-    @Test public void allThreeDestinationsKeepSharedCookiesAcrossClosingAndReopening(){
+    @Test public void ipPurityEntryUsesCurrentConnectionAndLoadsFixedHttpsSite(){
+        try(var host=Robolectric.buildActivity(MainActivity.class,tools()).setup()){
+            MainActivity activity=host.get();
+            View card=activity.getWindow().getDecorView().findViewWithTag("ip_purity_card");
+            assertNotNull(card.findViewWithTag("functional_icon_badge_ippure_leaf"));
+            card.performClick();
+            settle(230);
+            Dialog dialog=ShadowDialog.getLatestDialog();
+            assertTrue(texts(dialog.getWindow().getDecorView()).contains("正在进入 IP 纯净度查询"));
+            settle(900);
+            Intent next=Shadows.shadowOf(activity).getNextStartedActivity();
+            assertNotNull(next);
+            assertEquals("ip_purity",next.getStringExtra(ScStorePage.DESTINATION_EXTRA));
+            assertEquals(157,next.getLongExtra("generation",-1));
+            context.getSharedPreferences("sc_store",0).edit().putBoolean("reset_offered",true).commit();
+            try(var viewer=Robolectric.buildActivity(ScStoreActivity.class,next).create().start()){
+                ScStoreActivity page=viewer.get();
+                WebView web=load(page);
+                assertEquals("https://ippure.com/",Shadows.shadowOf(web).getLastLoadedUrl());
+                assertEquals(android.webkit.WebSettings.LOAD_NO_CACHE,web.getSettings().getCacheMode());
+                assertEquals(View.GONE,((View)ReflectionHelpers.getField(page,"manualReset")).getVisibility());
+            }finally{
+                context.getSharedPreferences("sc_store",0).edit().remove("reset_offered").commit();
+            }
+        }
+    }
+    @Test public void toolDestinationsKeepExistingCookiesAcrossClosingAndReopening(){
         android.webkit.CookieManager cookies=android.webkit.CookieManager.getInstance();cookies.setAcceptCookie(true);cookies.setCookie("https://accounts.supercell.com/","shared_fixture=yes; Path=/; Secure");
         try{
             for(ScStorePage.Destination target:ScStorePage.Destination.values()){
@@ -106,15 +132,32 @@ public class PointsStoreTest {
         }
     }
     @Test public void destinationOnlyAcceptsKnownKeysAndKeepsOfficialHttpsAllowlist(){
-        assertEquals(ScStorePage.Destination.OFFICIAL,ScStorePage.Destination.fromKey(null));assertEquals(ScStorePage.Destination.OFFICIAL,ScStorePage.Destination.fromKey("https://example.com"));assertTrue(ScStorePage.isAllowed(ScStorePage.Destination.POINTS.home));
-        assertFalse(ScStorePage.isAllowed("http://id.supercell.com/"));assertFalse(ScStorePage.isAllowed("https://id.supercell.com.example.com/"));assertFalse(ScStorePage.isAllowed("https://id.supercell.com@evil.example/"));
+        var official=ScStorePage.Destination.OFFICIAL;
+        var ipPurity=ScStorePage.Destination.IP_PURITY;
+        assertEquals(official,ScStorePage.Destination.fromKey(null));assertEquals(official,ScStorePage.Destination.fromKey("https://example.com"));assertTrue(ScStorePage.isAllowed(ScStorePage.Destination.POINTS.home,official));
+        assertFalse(ScStorePage.isAllowed("http://id.supercell.com/",official));assertFalse(ScStorePage.isAllowed("https://id.supercell.com.example.com/",official));assertFalse(ScStorePage.isAllowed("https://id.supercell.com@evil.example/",official));
+        assertTrue(ScStorePage.isAllowed(ipPurity.home,ipPurity));
+        assertFalse(ScStorePage.isAllowed(ipPurity.home,official));
+        assertFalse(ScStorePage.isAllowed("https://accounts.supercell.com/",ipPurity));
+        assertFalse(ScStorePage.isAllowed("https://ippure.com.example.com/",ipPurity));
+        assertFalse(ScStorePage.isAllowed("http://ippure.com/",ipPurity));
         assertTrue(ScStorePage.isStore(ScStorePage.Destination.POINTS.home,ScStorePage.Destination.POINTS));assertFalse(ScStorePage.isStore(ScStorePage.HOME,ScStorePage.Destination.POINTS));
-        assertEquals(ScStorePage.Destination.SUPPORT,ScStorePage.Destination.fromKey("support"));assertTrue(ScStorePage.isAllowed(ScStorePage.Destination.SUPPORT.home));assertFalse(ScStorePage.isAllowed("https://support.supercell.com.evil.example/"));
+        assertEquals(ScStorePage.Destination.SUPPORT,ScStorePage.Destination.fromKey("support"));assertTrue(ScStorePage.isAllowed(ScStorePage.Destination.SUPPORT.home,official));assertFalse(ScStorePage.isAllowed("https://support.supercell.com.evil.example/",official));
     }
-    @Test public void threeCardsAndPointsShellRenderInBothAppearances()throws Exception{
+    @Test public void fourCardsAndPointsShellRenderInBothAppearances()throws Exception{
         for(String mode:new String[]{"light","dark"}){
             ThemePalette.appearance(context,mode);try(var host=Robolectric.buildActivity(MainActivity.class,tools()).setup()){
-                View root=host.get().getWindow().getDecorView();capture(root,"player-support159-tools-"+mode);View first=root.findViewWithTag("sc_store_card"),second=root.findViewWithTag("points_store_card"),third=root.findViewWithTag("player_support_card");assertEquals(first.getWidth(),second.getWidth());assertEquals(first.getHeight(),second.getHeight());assertTrue(second.getTop()>=first.getBottom());assertEquals(first.getWidth(),third.getWidth());assertEquals(first.getHeight(),third.getHeight());assertTrue(third.getTop()>=second.getBottom());
+                View root=host.get().getWindow().getDecorView();
+                capture(root,"ip-purity-tools-"+mode);
+                String[] tags={"sc_store_card","points_store_card","player_support_card","ip_purity_card"};
+                View previous=root.findViewWithTag(tags[0]);
+                for(int index=1;index<tags.length;index++){
+                    View row=root.findViewWithTag(tags[index]);
+                    assertEquals(previous.getWidth(),row.getWidth());
+                    assertEquals(previous.getHeight(),row.getHeight());
+                    assertTrue(row.getTop()>=previous.getBottom());
+                    previous=row;
+                }
             }
             try(var host=Robolectric.buildActivity(ScStoreActivity.class,points()).create().start()){
                 ScStoreActivity a=host.get();WebView web=load(a);capture(a.getWindow().getDecorView(),"points157-loading-"+mode);ThemePalette.appearance(context,mode.equals("light")?"dark":"light");a.applyPalette();assertSame(web,ReflectionHelpers.getField(a,"browser"));assertEquals(ScStorePage.Destination.POINTS.home,Shadows.shadowOf(web).getLastLoadedUrl());

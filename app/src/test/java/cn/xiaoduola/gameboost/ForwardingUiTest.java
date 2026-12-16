@@ -77,6 +77,7 @@ public final class ForwardingUiTest {
     }
     @Test public void manualLaunchTargetsActualConnectedGameOnly() throws Exception {
         for (GameCatalog.Game game:GameCatalog.ALL) {
+            if (!game.canRequestLease()) continue;
             installGame(game,true); setStatus(TunnelService.Phase.CONNECTED,game.id);
             try (ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class).setup()) {
                 MainActivity activity=controller.get(); activity.getWindow().getDecorView().findViewWithTag("game_action").performClick();
@@ -197,6 +198,106 @@ public final class ForwardingUiTest {
         legacy.put("supported_games",org.json.JSONObject.NULL);
         try { GameCatalog.supported(legacy); fail(); } catch (org.json.JSONException expected) { }
     }
+    @Test public void multiGamePickerPersistsRolesAndAddsOnlyTheSecondaryListToTheServiceIntent() {
+        GameCatalog.Game primary = GameCatalog.ALL[1];
+        GameCatalog.Game boom = GameCatalog.find("boombeach");
+        installGame(primary, true);
+        installGame(boom, true);
+        var context = RuntimeEnvironment.getApplication();
+        var prefs = context.getSharedPreferences("prototype", 0);
+        try (var controller = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity activity = controller.get();
+            View root = activity.getWindow().getDecorView();
+            root.findViewWithTag("nav_1").performClick();
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500));
+            View toolbar = root.findViewWithTag("pinned_toolbar");
+            var toggle = (android.widget.Switch) toolbar.findViewWithTag("multi_game_switch");
+            assertNotNull(toggle);
+            assertFalse(toggle.isChecked());
+            toggle.performClick();
+            Dialog cancelled = ShadowDialog.getLatestDialog();
+            assertTrue(cancelled.isShowing());
+            cancelled.getWindow().getDecorView().findViewWithTag("multi_game_cancel").performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertFalse(toggle.isChecked());
+            assertFalse(GameSelection.enabled(prefs));
+
+            toggle.performClick();
+            Dialog dialog = ShadowDialog.getLatestDialog();
+            View view = dialog.getWindow().getDecorView();
+            var main = (android.widget.RadioGroup) view.findViewWithTag("multi_game_primary");
+            assertNull(main.findViewWithTag(boom));
+            var primaryCard = (android.widget.RadioButton) main.findViewWithTag(primary);
+            assertNotNull(primaryCard.getCompoundDrawablesRelative()[0]);
+            assertNotNull(primaryCard.getCompoundDrawablesRelative()[2]);
+            assertFalse(main.findViewWithTag(GameCatalog.ALL[2]).isEnabled());
+            primaryCard.performClick();
+            assertEquals(primaryCard.getId(), main.getCheckedRadioButtonId());
+            var secondary = (android.widget.LinearLayout) view.findViewWithTag("multi_game_secondary");
+            for (int i = 0; i < secondary.getChildCount(); i++) {
+                var choice = (android.widget.CheckBox) secondary.getChildAt(i);
+                if (boom.name.contentEquals(choice.getText())) {
+                    assertNotNull(choice.getCompoundDrawablesRelative()[0]);
+                    assertNotNull(choice.getCompoundDrawablesRelative()[2]);
+                    choice.performClick();
+                    assertTrue(choice.isChecked());
+                }
+            }
+            view.findViewWithTag("multi_game_save").performClick();
+            assertTrue(GameSelection.enabled(prefs));
+            assertSame(primary, GameSelection.savedPrimary(prefs));
+            GameSelection selection = GameSelection.read(prefs, primary);
+            assertEquals(java.util.List.of(boom), selection.secondary());
+            toggle = root.findViewWithTag("multi_game_switch");
+            assertTrue(toggle.isChecked());
+            assertFalse(root.findViewWithTag("game_boombeach").performClick());
+            assertFalse(dialog.isShowing());
+            toggle.performClick();
+            assertFalse(GameSelection.enabled(prefs));
+            assertFalse(dialog.isShowing());
+            toggle = root.findViewWithTag("multi_game_switch");
+            toggle.performClick();
+            Dialog reopened = ShadowDialog.getLatestDialog();
+            assertTrue(reopened.isShowing());
+            var reopenedMain = (android.widget.RadioGroup) reopened.getWindow().getDecorView().findViewWithTag("multi_game_primary");
+            assertEquals(reopenedMain.findViewWithTag(primary).getId(), reopenedMain.getCheckedRadioButtonId());
+            reopened.dismiss();
+
+            TunnelService.connect(context, selection);
+            var intent = shadowOf(context).getNextStartedService();
+            assertEquals(primary.id, intent.getStringExtra("game_id"));
+            assertArrayEquals(new String[]{boom.id}, intent.getStringArrayExtra("secondary_game_ids"));
+            GameSelection.disable(prefs);
+            assertTrue(GameSelection.read(prefs, primary).secondary().isEmpty());
+            assertEquals(java.util.List.of(boom), selection.secondary());
+        }
+    }
+
+    @Test public void switchingToASecondaryLaunchesItWithoutChangingTheActiveLease() throws Exception {
+        GameCatalog.Game primary = GameCatalog.ALL[0];
+        GameCatalog.Game secondary = GameCatalog.find("boombeach");
+        installGame(primary, true);
+        installGame(secondary, true);
+        setStatus(TunnelService.Phase.CONNECTED, primary.id);
+        var before = TunnelService.status();
+        var controller = Robolectric.buildService(TunnelService.class).create();
+        try {
+            TunnelService service = controller.get();
+            org.robolectric.util.ReflectionHelpers.setField(service, "game", primary);
+            org.robolectric.util.ReflectionHelpers.setField(service, "games", new GameSelection(primary, java.util.List.of(secondary)));
+            boolean switched = org.robolectric.util.ReflectionHelpers.callInstanceMethod(service, "openConnectedGame",
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(GameCatalog.Game.class, secondary));
+            assertTrue(switched);
+            var app = RuntimeEnvironment.getApplication();
+            assertEquals(secondary.packageName,
+                    shadowOf(app).getNextStartedActivity().getComponent().getPackageName());
+            assertSame(before, TunnelService.status());
+            assertNull(shadowOf(app).getNextStartedService());
+        } finally {
+            controller.destroy();
+        }
+    }
+
     @Test public void connectionRequestCarriesGameAndCannotReplaceActiveTunnel() throws Exception {
         TunnelService.connect(RuntimeEnvironment.getApplication(),GameCatalog.ALL[2]);
         android.content.Intent request=shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService();
@@ -354,6 +455,22 @@ public final class ForwardingUiTest {
             }
         } finally { tunnel.set(null,oldTunnel);probe.set(null,oldProbe); }
     }
+    @Test public void homeGameIconPreservesTheOriginalTransparentCorners() {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("prototype", 0);
+        prefs.edit().putString("game_id", "hayday").apply();
+        try (var controller = Robolectric.buildActivity(MainActivity.class).setup()) {
+            View root = controller.get().getWindow().getDecorView();
+            android.widget.ImageView icon = root.findViewWithTag("home_game_icon");
+            assertNull(icon.getBackground());
+            assertFalse(icon.getClipToOutline());
+            assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER, icon.getScaleType());
+            Bitmap artwork = ((android.graphics.drawable.BitmapDrawable) icon.getDrawable()).getBitmap();
+            assertEquals(0, android.graphics.Color.alpha(artwork.getPixel(0,0)));
+            assertEquals(0, android.graphics.Color.alpha(artwork.getPixel(artwork.getWidth()-1,artwork.getHeight()-1)));
+            assertEquals("卡通农场", ((TextView) root.findViewWithTag("selected_game_name")).getText().toString());
+        }
+    }
+
     @Test public void renderHomeFromCurrentAndroidViews() throws Exception {
         RuntimeEnvironment.setQualifiers("w393dp-h852dp-mdpi");
         try (ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class).setup()) {

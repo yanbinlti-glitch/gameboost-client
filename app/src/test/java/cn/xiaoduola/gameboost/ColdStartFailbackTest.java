@@ -58,20 +58,21 @@ public final class ColdStartFailbackTest {
         assertFalse(state.timedOut(0,9099,-1)); assertTrue(state.timedOut(0,9100,-1));
         assertSame(route.endpoints.get(2),state.advance(0,9100,new long[]{-1,-1}));
         state.begin(0,9100);
-        assertEquals("加速稳定 · 中转护航",state.description(new long[]{0,-1}));
+        assertEquals("加速稳定 · 中转护航",state.description(0,new long[]{0,-1},9100,false));
         assertEquals(3,route.endpoints.size());
     }
     @Test public void warmupCannotProbeRelaysAndGraceStartsOnlyAtConnected() throws Exception {
         var route=route(); var state=policy(route); state.begin(0,0);
-        assertEquals("加速稳定 · 通道优化中",state.description(new long[]{0,-1}));
+        assertEquals("加速稳定 · 通道优化中",state.description(0,new long[]{0,-1},30000,false));
         assertTrue(state.probesDue(0,30000,new long[]{0,-1}).isEmpty());
         state.connected(31000);
         state.update(route.endpoints); state.connected(39000); // Renewals cannot restart the grace.
         assertTrue(state.probesDue(0,42999,new long[]{0,-1}).isEmpty());
         assertEquals(route.endpoints.subList(1,3),state.probesDue(0,43000,new long[]{0,-1}));
         assertSame(route.endpoints.get(0),state.slots[0].endpoint); // Probing never changes the live path.
+        assertEquals("加速稳定 · 通道优化中",state.description(0,new long[]{0,-1},43050,true));
         state.returned(0,route.endpoints.get(2),43100); // Only a verified Ready promotes it.
-        assertEquals("加速稳定 · 中转护航",state.description(new long[]{0,-1}));
+        assertEquals("加速稳定 · 中转护航",state.description(0,new long[]{0,-1},43100,false));
         assertTrue(state.probesDue(0,100000,new long[]{0,-1}).isEmpty());
     }
     @Test public void failedColdRoundsBackOff15Then30Then60WithoutRenewalReset() throws Exception {
@@ -88,30 +89,66 @@ public final class ColdStartFailbackTest {
         var route=route(); var state=policy(route);
         state.begin(0,0); state.connected(0);
         var relay=route.endpoints.get(2); state.returned(0,relay,12100);
-        assertEquals("加速稳定 · 中转护航",state.description(new long[]{0,-1}));
+        assertEquals("加速稳定 · 中转护航",state.description(0,new long[]{0,-1},12100,false));
         assertFalse(state.timedOut(0,17599,5499)); assertTrue(state.timedOut(0,17600,5500));
         assertSame(route.endpoints.get(0),state.advance(0,17600,new long[]{5500,-1}));
         state.begin(0,17600);
-        assertEquals("不死鸟护航 · 已直连落地",state.description(new long[]{0,-1}));
+        assertEquals("不死鸟护航 · 已直连落地",state.description(0,new long[]{0,-1},17600,false));
         assertTrue(state.probesDue(0,17600,new long[]{0,-1}).isEmpty());
         assertTrue(state.probesDue(0,32599,new long[]{0,-1}).isEmpty());
         assertEquals(route.endpoints.subList(1,3),state.probesDue(0,32600,new long[]{0,-1}));
         state.returned(0,route.endpoints.get(1),32700);
-        assertEquals("加速稳定 · 中转护航",state.description(new long[]{0,-1}));
+        assertEquals("加速稳定 · 中转护航",state.description(0,new long[]{0,-1},32700,false));
     }
     @Test public void mixedSlotsKeepTheirOwnGraceAndHealthyRelaysAreEqual() throws Exception {
         var route=route(); var state=policy(route);
         state.begin(0,0); state.begin(1,0); state.connected(1000);
         state.returned(1,route.endpoints.get(2),2000);
-        assertEquals("加速稳定 · 通道优化中",state.description(new long[]{0,0}));
+        assertEquals("加速稳定 · 中转护航 · 双通道",state.description(1,new long[]{0,0},2000,false));
+        assertEquals("加速稳定 · 通道优化中",state.description(0,new long[]{0,0},2000,false));
         assertTrue(state.probesDue(0,12999,new long[]{0,0}).isEmpty());
         assertEquals(route.endpoints.subList(1,3),state.probesDue(0,13000,new long[]{0,0}));
         assertTrue(state.probesDue(1,13000,new long[]{0,0}).isEmpty());
         state.returned(0,route.endpoints.get(1),13100);
-        assertEquals("加速稳定 · 中转护航 · 双通道",state.description(new long[]{0,0}));
+        assertEquals("加速稳定 · 中转护航 · 双通道",state.description(0,new long[]{0,0},13100,false));
         assertTrue(state.probesDue(1,90000,new long[]{0,0}).isEmpty());
         assertSame(route.endpoints.get(2),state.slots[1].endpoint);
     }
+    @Test public void actualActiveSlotDeterminesWhetherDirectFallbackOrRelayIsShown() throws Exception {
+        var route=route();
+        var state=policy(route);
+        state.connected(0);
+        state.returned(0,route.endpoints.get(1),12010);
+        state.returned(1,route.endpoints.get(2),12020);
+        state.advance(0,17520,new long[]{5500,0});
+        state.slots[0].endpoint=route.endpoints.get(0);
+        assertEquals("加速稳定 · 中转护航 · 双通道",state.description(1,new long[]{0,0},27000,true));
+        assertEquals("不死鸟护航 · 已直连落地",state.description(0,new long[]{0,0},27000,true));
+        assertEquals("不死鸟护航 · 正在切换入口",state.description(-1,new long[]{0,0},27000,false));
+    }
+
+    @Test public void directRoutesReportTheirActualModeAndFailedDiscoveryShowsWaiting() throws Exception {
+        var original=route();
+        var state=policy(original);
+        state.begin(0,0);
+        state.begin(1,0);
+        state.connected(0);
+        assertEquals("加速稳定 · 通道优化中",state.description(0,new long[]{0,0},11999,false));
+        assertEquals("加速稳定 · 通道优化中",state.description(0,new long[]{0,0},12025,true));
+        assertEquals("加速稳定 · 直连落地 · 等待回巢",state.description(0,new long[]{0,0},27000,false));
+
+        state.relayConfigured=false;
+        state.update(List.of(original.endpoints.get(0)));
+        assertEquals("加速稳定 · 直连落地 · 双通道",state.description(0,new long[]{0,0},27000,false));
+        assertEquals("加速稳定 · 直连落地 · 单通道",state.description(0,new long[]{0,-1},27000,false));
+    }
+
+    @Test public void discoveryDeadlineDoesNotCancelAnInFlightCommit() {
+        assertFalse(KcpTunnel.Phoenix.discoveryExpired(4499,false));
+        assertTrue(KcpTunnel.Phoenix.discoveryExpired(4500,false));
+        assertFalse(KcpTunnel.Phoenix.discoveryExpired(4500,true));
+    }
+
     @Test public void authoritativeRevocationStopsProbingButKeepsAuthenticatedDirectSocket() throws Exception {
         var route=route(); var state=policy(route);
         state.begin(0,0); state.connected(0);
@@ -124,7 +161,7 @@ public final class ColdStartFailbackTest {
         var state=new KcpTunnel.Phoenix(List.of(relay));
         state.begin(0,0); state.directEndpoint="1.1.1.1:30000";
         state.slots[0].remoteAddress=state.directEndpoint; state.connected(100);
-        assertEquals("加速稳定 · 通道优化中",state.description(new long[]{0,-1}));
+        assertEquals("加速稳定 · 通道优化中",state.description(0,new long[]{0,-1},12099,false));
         assertTrue(state.probesDue(0,12099,new long[]{0,-1}).isEmpty());
         assertEquals(List.of(relay),state.probesDue(0,12100,new long[]{0,-1}));
     }

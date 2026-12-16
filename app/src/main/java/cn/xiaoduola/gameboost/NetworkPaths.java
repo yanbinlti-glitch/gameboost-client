@@ -15,10 +15,39 @@ final class NetworkPaths {
     }
 
     static Network underlying(Context context, int transport) {
+        return underlying(context, transport, null);
+    }
+
+    static Network alternative(Context context, Network previous) {
+        Network other = underlying(context, -1, previous);
+        return other != null ? other : underlying(context);
+    }
+
+    static boolean hasValidatedPhysicalNetwork(Context context) {
+        ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        for (Network network : manager.getAllNetworks()) {
+            NetworkCapabilities caps = manager.getNetworkCapabilities(network);
+            if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return true;
+        }
+        return false;
+    }
+
+    static int type(ConnectivityManager manager, Network network) {
+        NetworkCapabilities caps = network == null ? null : manager.getNetworkCapabilities(network);
+        if (caps == null) return 0;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return NetworkRecovery.WIFI;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return NetworkRecovery.CELL;
+        return NetworkRecovery.OTHER;
+    }
+
+    private static Network underlying(Context context, int transport, Network excluded) {
         ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
         Network active = cm.getActiveNetwork(), candidate = null;
         int best = -1;
         for (Network network : cm.getAllNetworks()) {
+            if (network.equals(excluded)) continue;
             NetworkCapabilities caps = cm.getNetworkCapabilities(network);
             if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                     || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)

@@ -26,8 +26,8 @@ public class OverlayBrandEntryTest {
     private Context context;
     private static final class Controls implements FloatingOverlayManager.Controls {
         boolean running=true,warning;int launches,ends;
-        @Override public FloatingOverlayManager.State state(){return new FloatingOverlayManager.State(running,SystemClock.elapsedRealtime()-1518000,"印度尼西亚","中转护航 · 双通道",warning,true);}
-        @Override public void billing(boolean value){}@Override public void switchNode(){}@Override public void endGame(){ends++;running=false;}@Override public void startGame(){launches++;}
+        @Override public FloatingOverlayManager.State state(){return new FloatingOverlayManager.State(running,SystemClock.elapsedRealtime()-1518000,"印度尼西亚","中转护航 · 双通道",warning);}
+        @Override public void switchNode(){}@Override public void endGame(){ends++;running=false;}@Override public void startGame(){launches++;}
     }
     @Before public void reset(){ShadowChoreographer.setPaused(true);ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));context=RuntimeEnvironment.getApplication();StartupSettings.preferences(context).edit().clear().commit();ThemePalette.appearance(context,"light");ShadowSettings.setCanDrawOverlays(true);ReflectionHelpers.setStaticField(ValueAnimator.class,"sDurationScale",0f);}
     @After public void restore(){ShadowChoreographer.setPaused(false);ReflectionHelpers.setStaticField(ValueAnimator.class,"sDurationScale",1f);}

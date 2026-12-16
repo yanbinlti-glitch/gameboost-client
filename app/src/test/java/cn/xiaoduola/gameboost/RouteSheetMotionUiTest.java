@@ -40,6 +40,30 @@ public class RouteSheetMotionUiTest {
     private MotionDialog dialog(RouteSheet sheet){return ReflectionHelpers.getField(sheet,"dialog");}
     private View layout(RouteSheet sheet,int width,int limit){View root=dialog(sheet).getWindow().getDecorView();root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(limit,View.MeasureSpec.AT_MOST));root.layout(0,0,width,root.getMeasuredHeight());NativeRender.prepare(root);return root;}
     private void capture(View root,String name)throws Exception{String folder=System.getProperty("gb.qa.output");if(folder==null)return;Bitmap image=Bitmap.createBitmap(root.getWidth(),root.getHeight(),Bitmap.Config.ARGB_8888);NativeRender.draw(root,new Canvas(image));try(var file=new FileOutputStream(new File(folder,name+".png"))){image.compress(Bitmap.CompressFormat.PNG,100,file);}image.recycle();}
+    @Test public void fullRouteRemainsVisibleAndCannotBeSelectedFromTheDrawer() throws Exception {
+        var routes = nodes(3);
+        routes.getJSONObject(0).put("load_status","normal");
+        routes.getJSONObject(1).put("load_status","medium");
+        routes.getJSONObject(2).put("full",true).put("usable",false).put("load_status","full");
+        try (var controller=Robolectric.buildActivity(Activity.class).setup().visible();
+             RouteSheet sheet=new RouteSheet(controller.get(),()->fail("full route selected"))) {
+            sheet.show();
+            sheet.render(routes);
+            View root=layout(sheet,393,740);
+            String[] ids = {"selected","node-1","node-2"};
+            String[] states = {"负载正常","负载中等","负载已满"};
+            for (int i = 0; i < ids.length; i++) {
+                LinearLayout row = root.findViewWithTag("sheet_route:"+ids[i]);
+                assertTrue(row.getContentDescription().toString().contains(states[i]));
+                assertTrue(row.getChildAt(row.getChildCount()-1) instanceof RouteLoadIcon);
+            }
+            root.findViewWithTag("sheet_route:node-2").performClick();
+            assertEquals(controller.get().getString(R.string.route_full_message),
+                    org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+            assertTrue(dialog(sheet).isShowing());
+        }
+    }
+
     @Test public void firstFrameAndLoadedEmptyOrLongListsKeepTheSameWindowGeometry()throws Exception{
         for(String mode:new String[]{"light","dark"}){
             ThemePalette.appearance(RuntimeEnvironment.getApplication(),mode);

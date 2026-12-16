@@ -51,15 +51,26 @@ public class HeaderTransitionUiTest {
     private int[] position(View v){int[] pos=new int[2];v.getLocationOnScreen(pos);return pos;}
     private int different(Bitmap a,Bitmap b,int bottom){int result=0;for(int y=0;y<Math.min(bottom,a.getHeight());y++)for(int x=0;x<a.getWidth();x++)if(a.getPixel(x,y)!=b.getPixel(x,y))result++;return result;}
     private void progress(PageTransitionHost host,float fraction){ReflectionHelpers.callInstanceMethod(host,"applyProgress",ReflectionHelpers.ClassParameter.from(float.class,fraction));}
-    @Test public void shortMainPagesBlurDuringUpwardStretchEvenThoughScrollYStaysZero()throws Exception{
+    @Test public void mainPagesBlurDuringUpwardStretchAtTheBottom()throws Exception{
         for(String appearance:new String[]{"light","dark"}){
             ThemePalette.appearance(context,appearance);motion(false);
             try(var c=Robolectric.buildActivity(MainActivity.class).create().start().visible()){
                 View decor=c.get().getWindow().getDecorView();layout(decor);String[] names={"home","games","tools","profile"};
                 for(int tab=0;tab<4;tab++){
-                    motion(false);decor.findViewWithTag("nav_"+tab).performClick();layout(decor);ElasticScrollView scroll=decor.findViewWithTag("page_scroll");assertFalse(names[tab],scroll.canScrollVertically(1));View title=decor.findViewWithTag("page_title"),nav=decor.findViewWithTag("bottom_nav"),fog=decor.findViewWithTag("header_fog");int[] titleBefore=position(title),navBefore=position(nav);Bitmap rest=draw(decor,appearance+"-"+names[tab]+"-top");rest.recycle();assertNull(ReflectionHelpers.getField(fog,"bitmap"));
-                    motion(true);touch(scroll,MotionEvent.ACTION_DOWN,500);touch(scroll,MotionEvent.ACTION_MOVE,150);assertEquals(0,scroll.getScrollY());assertTrue(scroll.getChildAt(0).getScaleY()>1);Bitmap actual=draw(decor,appearance+"-"+names[tab]+"-stretch-up");assertNotNull(names[tab]+" must sample the transformed background",ReflectionHelpers.getField(fog,"bitmap"));fog.setVisibility(View.INVISIBLE);Bitmap unmasked=draw(decor,null);assertTrue(names[tab]+" must visibly soften under the toolbar",different(actual,unmasked,fog.getHeight())>100);actual.recycle();unmasked.recycle();fog.setVisibility(View.VISIBLE);assertArrayEquals(titleBefore,position(title));assertArrayEquals(navBefore,position(nav));
-                    touch(scroll,MotionEvent.ACTION_CANCEL,150);shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500));Bitmap settled=draw(decor,null);fog.setVisibility(View.INVISIBLE);Bitmap clear=draw(decor,null);assertEquals(0,different(settled,clear,852));settled.recycle();clear.recycle();fog.setVisibility(View.VISIBLE);
+                    motion(false);decor.findViewWithTag("nav_"+tab).performClick();layout(decor);ElasticScrollView scroll=decor.findViewWithTag("page_scroll");
+                    if(scroll.canScrollVertically(1))scroll.scrollTo(0,scroll.getChildAt(0).getHeight());
+                    int bottom=scroll.getScrollY();
+                    assertFalse(names[tab],scroll.canScrollVertically(1));View title=decor.findViewWithTag("page_title"),nav=decor.findViewWithTag("bottom_nav"),fog=decor.findViewWithTag("header_fog");int[] titleBefore=position(title),navBefore=position(nav);Bitmap rest=draw(decor,appearance+"-"+names[tab]+"-top");rest.recycle();
+                    if(bottom==0)assertNull(ReflectionHelpers.getField(fog,"bitmap"));
+                    motion(true);touch(scroll,MotionEvent.ACTION_DOWN,500);touch(scroll,MotionEvent.ACTION_MOVE,150);assertEquals(bottom,scroll.getScrollY());assertTrue(scroll.getChildAt(0).getScaleY()>1);Bitmap actual=draw(decor,appearance+"-"+names[tab]+"-stretch-up");assertNotNull(names[tab]+" must sample the transformed background",ReflectionHelpers.getField(fog,"bitmap"));fog.setVisibility(View.INVISIBLE);Bitmap unmasked=draw(decor,null);assertTrue(names[tab]+" must visibly soften under the toolbar",different(actual,unmasked,fog.getHeight())>100);actual.recycle();unmasked.recycle();fog.setVisibility(View.VISIBLE);assertArrayEquals(titleBefore,position(title));assertArrayEquals(navBefore,position(nav));
+                    touch(scroll,MotionEvent.ACTION_CANCEL,150);
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500));
+                    assertEquals(bottom,scroll.getScrollY());
+                    assertEquals(1f,scroll.getChildAt(0).getScaleY(),0.01f);
+                    if(bottom==0){
+                        Bitmap settled=draw(decor,null);fog.setVisibility(View.INVISIBLE);Bitmap clear=draw(decor,null);
+                        assertEquals(0,different(settled,clear,852));settled.recycle();clear.recycle();fog.setVisibility(View.VISIBLE);
+                    }
                 }
             }
         }

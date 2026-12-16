@@ -11,8 +11,11 @@ import android.os.Build;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.graphics.text.LineBreaker;
 import android.os.Bundle;
 import android.os.Handler;
@@ -22,15 +25,23 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory;
+
+import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Set;
 
 /** Personal-test client for the selected game and its optional Google billing providers. */
 public final class MainActivity extends Activity {
@@ -62,7 +73,8 @@ public final class MainActivity extends Activity {
     private final Object autoLaunchOwner=new Object();
     private final Runnable refreshConnection = new Runnable() {
         @Override public void run() {
-            updateHomeState();
+            if (!TunnelService.status().active() && syncSavedGame()) render();
+            else updateHomeState();
             updateMessageBadge();
             if(downloadProgressPending && resumed && launchSplash==null && appUpdates!=null && (root.hasWindowFocus()||appUpdates.showing())){
                 downloadProgressPending=false;manualHubCheck=false;
@@ -104,6 +116,7 @@ public final class MainActivity extends Activity {
     private AccelerationButtonView accelerationButton;
     private LinearLayout routePill;
     private TextView homeRouteName;
+    private FlagView homeRouteFlag;
     private RouteSheet routeSheet;
     private NetworkWaveView networkWave;
     private View homeStatusDot;
@@ -121,8 +134,7 @@ public final class MainActivity extends Activity {
         downloadProgressPending=state!=null&&state.getBoolean("downloadProgressPending",false);
         if(getIntent().getBooleanExtra("show_update_download",false)){downloadProgressPending=true;getIntent().removeExtra("show_update_download");}
         preferences = getSharedPreferences("prototype", MODE_PRIVATE);
-        game = Math.max(0, Math.min(GameCatalog.ALL.length - 1, preferences.getInt("game", 0)));
-        if (preferences.contains("game_id")) game=GameCatalog.index(preferences.getString("game_id","coc"));
+        game = GameCatalog.index(GameSelection.savedPrimary(preferences).id);
         if (TunnelService.status().active() && TunnelService.status().phase!=TunnelService.Phase.STOPPING
                 && GameCatalog.find(TunnelService.status().gameId)!=null)
             game=GameCatalog.index(TunnelService.status().gameId);
@@ -313,11 +325,12 @@ public final class MainActivity extends Activity {
     private PullRefreshLayout dashboardRefresh;
     private void refreshDashboard(){dashboardRefresh=profilePullRefresh;ProbeRunner.refreshExit();updateHomeState();fetchHub(false);}
     private void finishDashboardRefresh(boolean failed){PullRefreshLayout pending=dashboardRefresh;dashboardRefresh=null;if(pending!=null){pending.finishRefresh();if(failed&&resumed)Toast.makeText(this,"刷新失败，请稍后重试",Toast.LENGTH_SHORT).show();}}
-    private void header(LinearLayout parent, String title, String subtitle) {
-        compactHeader(parent,title);
+    private LinearLayout header(LinearLayout parent, String title, String subtitle) {
+        LinearLayout heading = compactHeader(parent,title);
         TextView caption = text(subtitle, 13, ThemePalette.current().muted, false);
         caption.setPadding(0, 0, 0, dp(20));
         parent.addView(caption);
+        return heading;
     }
 
     private void backHeader(LinearLayout parent, String title) {
@@ -337,10 +350,15 @@ public final class MainActivity extends Activity {
         compactHeader(parent,"游戏加速");
         LinearLayout selected=row();selected.setTag("selected_game_card");selected.setPadding(dp(10),0,dp(10),0);selected.setGravity(Gravity.CENTER_VERTICAL);
         int headerColor=ThemePalette.current().surface;selected.setBackground(GlassStyle.gradient(this,25,new int[]{headerColor,headerColor},0,0));GlassStyle.softShadow(selected,ThemePalette.current().dark?2:8);homeGameCard=selected;
-        View gameIcon=gameTile(game,30);gameIcon.setBackground(shape(selectedGame().color,8,ThemePalette.TRANSPARENT));selected.addView(gameIcon);
+        ImageView gameIcon = new ImageView(this);
+        gameIcon.setTag("home_game_icon");
+        gameIcon.setImageResource(selectedGame().artwork);
+        gameIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        gameIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        selected.addView(gameIcon, new LinearLayout.LayoutParams(dp(30), dp(30)));
         TextView name=homeText(selectedGame().name,15,ThemePalette.current().text,true);name.setIncludeFontPadding(false);name.setGravity(Gravity.CENTER_VERTICAL);name.setTag("selected_game_name");name.setPadding(dp(10),0,dp(4),0);name.setMaxLines(1);name.setAutoSizeTextTypeUniformWithConfiguration(7,15,1,TypedValue.COMPLEX_UNIT_SP);selected.addView(name,new LinearLayout.LayoutParams(0,-2,1));
         routePill=row();routePill.setPadding(dp(10),0,dp(10),0);routePill.setGravity(Gravity.CENTER_VERTICAL);routePill.setBackground(GlassStyle.boostRoute(this));routePill.setTag("home_route_selector");routePill.setContentDescription("切换线路");
-        String route=preferences.getString("forwarding_route_name","选择线路");routePill.addView(new FlagView(this,route),new LinearLayout.LayoutParams(dp(18),dp(18)));
+        String route=preferences.getString("forwarding_route_name","选择线路");homeRouteFlag=new FlagView(this,route);routePill.addView(homeRouteFlag,new LinearLayout.LayoutParams(dp(18),dp(18)));
         homeRouteName=homeText(FlagView.name(route),13,ThemePalette.current().text,false);homeRouteName.setIncludeFontPadding(false);homeRouteName.setGravity(Gravity.CENTER_VERTICAL);homeRouteName.setTag("home_route_name");homeRouteName.setPadding(0,0,0,0);homeRouteName.setMaxWidth(dp(Math.max(48,Math.min(128,getResources().getConfiguration().screenWidthDp-216))));homeRouteName.setMaxLines(1);homeRouteName.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);homeRouteName.setTextSize(TypedValue.COMPLEX_UNIT_PX,Math.min(13*getResources().getDisplayMetrics().scaledDensity,dp(20)));homeRouteName.setEllipsize(android.text.TextUtils.TruncateAt.END);LinearLayout.LayoutParams routeNameParams=new LinearLayout.LayoutParams(-2,-1);routeNameParams.setMarginStart(dp(6));routePill.addView(homeRouteName,routeNameParams);TextView triangle=homeText("▾",13,ThemePalette.current().text,false);triangle.setTag("home_route_arrow");triangle.setIncludeFontPadding(false);triangle.setGravity(Gravity.CENTER_VERTICAL);LinearLayout.LayoutParams triangleParams=new LinearLayout.LayoutParams(-2,-1);triangleParams.setMarginStart(dp(4));routePill.addView(triangle,triangleParams);clickable(routePill,this::chooseRoute);
         selected.addView(routePill,new LinearLayout.LayoutParams(-2,dp(32)));View routeTarget=routePill;selected.post(()->{android.graphics.Rect touch=new android.graphics.Rect();routeTarget.getHitRect(touch);touch.inset(0,-dp(8));selected.setTouchDelegate(new android.view.TouchDelegate(touch,routeTarget));});parent.addView(selected,new LinearLayout.LayoutParams(-1,dp(50)));homeGameHint=text("",12,ThemePalette.current().muted,false);
 
@@ -409,24 +427,63 @@ public final class MainActivity extends Activity {
     }
 
     private void games(LinearLayout parent) {
-        header(parent, "支持的游戏", "选择你想加速的游戏");
+        LinearLayout heading = header(parent, "支持的游戏", "选择你想加速的游戏");
+        boolean multi = GameSelection.enabled(preferences);
+        GameSelection selection = GameSelection.read(preferences, GameSelection.savedPrimary(preferences));
+        ThemePalette palette = ThemePalette.current();
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        GradientDrawable capsule = new GradientDrawable();
+        capsule.setCornerRadius(dp(100));
+        capsule.setColor(new ColorStateList(states, new int[]{
+                ThemePalette.mix(palette.surface, palette.accent, palette.dark ? .16f : .09f), palette.surface}));
+        capsule.setStroke(Math.max(1, dp(1)), new ColorStateList(states, new int[]{
+                ThemePalette.alpha(palette.accent, palette.dark ? .55f : .35f), palette.line}));
+
+        Switch multiSwitch = new Switch(this);
+        multiSwitch.setText("多游戏加速");
+        multiSwitch.setTextSize(12);
+        multiSwitch.setTextColor(palette.text);
+        multiSwitch.setBackground(new InsetDrawable(capsule, 0, dp(5), 0, dp(5)));
+        multiSwitch.setPaddingRelative(dp(10), 0, dp(7), 0);
+        multiSwitch.setSwitchPadding(dp(4));
+        multiSwitch.setMinimumWidth(dp(48));
+        multiSwitch.setMinHeight(dp(40));
+        multiSwitch.setChecked(multi);
+        multiSwitch.setTag("multi_game_switch");
+        multiSwitch.setOnCheckedChangeListener((button, enabled) -> {
+            if (enabled) {
+                showGameSelection(() -> multiSwitch.setChecked(GameSelection.enabled(preferences)));
+            } else if (GameSelection.enabled(preferences)) {
+                GameSelection.disable(preferences);
+                pendingGameId = null;
+                showSelectionEffectiveMessage();
+                render();
+            }
+        });
+        heading.addView(multiSwitch, new LinearLayout.LayoutParams(-2, -2));
         for (int i = 0; i < GameCatalog.ALL.length; i++) {
             final int index = i;
             LinearLayout item = card();
             item.setPadding(dp(16),dp(20),dp(16),dp(20));
-            item.setTag("game_"+GameCatalog.ALL[i].id);
-            item.setBackground(GlassStyle.surface(this,18,game==i?GlassStyle.SELECTED:GlassStyle.NORMAL));
+            GameCatalog.Game target = GameCatalog.ALL[i];
+            boolean primary = target == selection.primary();
+            boolean secondary = multi && selection.secondary().contains(target);
+            boolean installed = target.installed(this);
+            item.setTag("game_" + target.id);
+            item.setBackground(GlassStyle.surface(this, 18, primary || secondary ? GlassStyle.SELECTED : GlassStyle.NORMAL));
             LinearLayout line = row();
             line.addView(gameTile(i, 58));
             LinearLayout names = column();
             names.setPadding(dp(12), 0, dp(8), 0);
-            names.addView(text(GameCatalog.ALL[i].name, 18, ThemePalette.current().text, true));
-            TextView subtitle = text(REGION + (GameCatalog.ALL[i].installed(this) ? " · 已安装" : " · 未安装"), 12, ThemePalette.current().muted, false);
+            names.addView(text(target.name, 18, ThemePalette.current().text, true));
+            TextView subtitle = text(REGION + (installed ? " · 已安装" : " · 未安装"), 12, ThemePalette.current().muted, false);
             subtitle.setPadding(0, dp(6), 0, 0);
             boolean roomyGame = getResources().getConfiguration().fontScale > 1.3f;
             if (!roomyGame) names.addView(subtitle);
             line.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
-            TextView gameBadge = badge(game == i ? "已选择" : GameCatalog.ALL[i].installed(this) ? "可选择" : "未安装", game == i ? ThemePalette.current().accent : ThemePalette.current().muted);
+            String role = primary ? (multi ? "主游戏" : "已选择") : secondary ? "次游戏"
+                    : installed ? "可选择" : "未安装";
+            TextView gameBadge = badge(role, primary || secondary ? ThemePalette.current().accent : ThemePalette.current().muted);
             gameBadge.setTextSize(12);
             if (!roomyGame) line.addView(gameBadge);
             item.addView(line);
@@ -436,14 +493,150 @@ public final class MainActivity extends Activity {
                 gap(item, 8);
                 item.addView(gameBadge, new LinearLayout.LayoutParams(-2, -2));
             }
-            clickable(item, () -> chooseGame(index));
+            if (multi) {
+                if (primary) clickable(item, () -> navigate(0,0));
+            } else if (target.canRequestLease()) {
+                clickable(item, () -> chooseGame(index));
+            } else {
+                clickable(item, () -> showMessage("海岛奇兵", "打开右上角的多游戏加速开关，即可将海岛奇兵选为次游戏。"));
+            }
             parent.addView(item);
             gap(parent, 16);
         }
         gap(parent, 12);
-        TextView note = text("选择游戏后，返回加速页开始连接。", 13, ThemePalette.current().muted, false);
+        TextView note = text(multi ? "已选游戏共用同一条线路。关闭再开启右上角开关可重新选择，名单在下次连接时生效。"
+                : "选择游戏后，返回加速页开始连接。", 13, ThemePalette.current().muted, false);
         note.setLineSpacing(dp(4), 1);
         parent.addView(note);
+    }
+
+    private void showGameSelection(Runnable onDismiss) {
+        GameSelection saved = GameSelection.saved(preferences, GameSelection.savedPrimary(preferences));
+        Set<GameCatalog.Game> secondary = new LinkedHashSet<>(saved.secondary());
+        Dialog dialog = sheet("多游戏加速", "选一个主游戏和至少一个次游戏，连接后可从悬浮窗切换。");
+        LinearLayout body = dialogBody(dialog);
+        body.addView(text("主游戏", 15, ThemePalette.current().text, true));
+        gap(body, 8);
+        RadioGroup main = new RadioGroup(this);
+        main.setTag("multi_game_primary");
+        for (GameCatalog.Game target : GameCatalog.ALL) {
+            if (!target.canRequestLease()) continue;
+            RadioButton option = new RadioButton(this);
+            option.setId(View.generateViewId());
+            option.setTag(target);
+            boolean installed = target.installed(this);
+            styleGameOption(option, target, installed);
+            RadioGroup.LayoutParams row = new RadioGroup.LayoutParams(-1, -2);
+            row.bottomMargin = dp(6);
+            main.addView(option, row);
+            if (target == saved.primary() && installed) main.check(option.getId());
+        }
+        body.addView(main);
+        gap(body, 10);
+        body.addView(text("次游戏", 15, ThemePalette.current().text, true));
+        gap(body, 8);
+        LinearLayout choices = column();
+        choices.setTag("multi_game_secondary");
+        body.addView(choices);
+        main.setOnCheckedChangeListener((group, id) -> {
+            GameCatalog.Game primary = chosenPrimary(group);
+            secondary.remove(primary);
+            showSecondaryGames(choices, primary, secondary);
+        });
+        showSecondaryGames(choices, chosenPrimary(main), secondary);
+        gap(body, 12);
+        TextView save = centeredText("保存并启用", 15, ThemePalette.current().onAccent, true);
+        save.setTag("multi_game_save");
+        save.setMinHeight(dp(44));
+        save.setBackground(GlassStyle.primary(this));
+        clickable(save, () -> {
+            GameCatalog.Game primary = chosenPrimary(main);
+            if (primary == null || secondary.isEmpty()) {
+                Toast.makeText(this, "请选择已安装的主游戏和至少一个次游戏", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            GameSelection selection = new GameSelection(primary, new java.util.ArrayList<>(secondary));
+            GameCatalog.Game missing = selection.firstMissing(this);
+            if (missing != null) {
+                Toast.makeText(this, "请先安装或启用" + missing.name + "国际服", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            selection.save(preferences);
+            pendingGameId = null;
+            if (!TunnelService.status().active()) syncSavedGame();
+            dialog.dismiss();
+            showSelectionEffectiveMessage();
+            render();
+        });
+        body.addView(save);
+        TextView cancel = centeredText("取消", 14, ThemePalette.current().muted, false);
+        cancel.setMinHeight(dp(44));
+        cancel.setTag("multi_game_cancel");
+        clickable(cancel, dialog::dismiss);
+        body.addView(cancel);
+        dialog.setOnDismissListener(ignored -> onDismiss.run());
+        styleSheet(dialog);
+        dialog.show();
+    }
+
+    private GameCatalog.Game chosenPrimary(RadioGroup group) {
+        View option = group.findViewById(group.getCheckedRadioButtonId());
+        return option == null ? null : (GameCatalog.Game) option.getTag();
+    }
+
+    private void showSecondaryGames(LinearLayout choices, GameCatalog.Game primary, Set<GameCatalog.Game> selected) {
+        choices.removeAllViews();
+        for (GameCatalog.Game target : GameCatalog.ALL) {
+            if (target == primary) continue;
+            CheckBox option = new CheckBox(this);
+            boolean installed = target.installed(this);
+            if (!installed) selected.remove(target);
+            styleGameOption(option, target, installed);
+            option.setChecked(selected.contains(target));
+            option.setOnCheckedChangeListener((button, checked) -> {
+                if (checked) selected.add(target);
+                else selected.remove(target);
+            });
+            LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(-1, -2);
+            row.bottomMargin = dp(6);
+            choices.addView(option, row);
+        }
+    }
+
+    private void styleGameOption(CompoundButton option, GameCatalog.Game game, boolean installed) {
+        ThemePalette palette = ThemePalette.current();
+        int[] checked = {android.R.attr.state_checked};
+        int[] disabled = {-android.R.attr.state_enabled};
+        StateListDrawable background = new StateListDrawable();
+        background.addState(checked, GlassStyle.surface(this, 12, GlassStyle.SELECTED));
+        background.addState(new int[0], GlassStyle.surface(this, 12, GlassStyle.NORMAL));
+        option.setBackground(background);
+        option.setEnabled(installed);
+        option.setText(game.name + (installed ? "" : " · 未安装"));
+        option.setTextSize(14);
+        option.setTextColor(new ColorStateList(new int[][]{disabled, {}}, new int[]{palette.muted, palette.text}));
+        option.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        option.setMinHeight(dp(48));
+        option.setPaddingRelative(dp(10), dp(6), dp(10), dp(6));
+        option.setCompoundDrawablePadding(dp(10));
+
+        int iconSize = dp(32);
+        var artwork = RoundedBitmapDrawableFactory.create(getResources(),
+                GameIconView.loadArtwork(getResources(), game.artwork, iconSize * 2));
+        artwork.setCornerRadius(dp(8));
+        artwork.setAlpha(installed ? 255 : 130);
+        artwork.setBounds(0, 0, iconSize, iconSize);
+        Drawable indicator = option.getButtonDrawable().mutate();
+        option.setButtonDrawable((Drawable) null);
+        indicator.setTintList(new ColorStateList(new int[][]{disabled, checked, {}},
+                new int[]{palette.line, palette.accent, palette.muted}));
+        indicator.setBounds(0, 0, dp(24), dp(24));
+        option.setCompoundDrawablesRelative(artwork, null, indicator, null);
+    }
+
+    private void showSelectionEffectiveMessage() {
+        if (TunnelService.status().active())
+            Toast.makeText(this, "已保存，下次连接时生效", Toast.LENGTH_SHORT).show();
     }
 
     private void tools(LinearLayout parent) {
@@ -453,6 +646,12 @@ public final class MainActivity extends Activity {
         View points=SoftUi.row(this,"supercell_id",ScStorePage.Destination.POINTS.name,"通过当前加速线路访问 ID 奖励页面",()->checkStoreConnection(ScStorePage.Destination.POINTS));points.setTag("points_store_card");parent.addView(points);
         gap(parent,14);
         View support=SoftUi.row(this,"supercell_support",ScStorePage.Destination.SUPPORT.name,"通过当前加速线路访问玩家支持",()->checkStoreConnection(ScStorePage.Destination.SUPPORT));support.setTag("player_support_card");parent.addView(support);
+        gap(parent,14);
+        View ipPurity = SoftUi.row(this, "ippure_leaf", ScStorePage.Destination.IP_PURITY.name,
+                "通过当前加速线路查询出口 IP 和纯净度",
+                () -> checkStoreConnection(ScStorePage.Destination.IP_PURITY));
+        ipPurity.setTag("ip_purity_card");
+        parent.addView(ipPurity);
     }
 
     private void checkStoreConnection() {
@@ -511,16 +710,17 @@ public final class MainActivity extends Activity {
         hubWorker.execute(()->{try{org.json.JSONObject data=MessageHub.fetch(this);runOnUiThread(()->{hubLoading=false;finishDashboardRefresh(false);if(isDestroyed()||isFinishing())return;hubReady=true;if(appUpdates!=null)appUpdates.reconcileAnnouncements();updateMessageBadge();});}catch(Exception e){runOnUiThread(()->{hubLoading=false;finishDashboardRefresh(true);if(manualHubCheck&&resumed){manualHubCheck=false;Toast.makeText(this,"检查失败，请稍后重试",Toast.LENGTH_SHORT).show();}});}});
     }
 
-    private void compactHeader(LinearLayout parent,String title) {
+    private LinearLayout compactHeader(LinearLayout parent,String title) {
         TextView titleView=text(title,22,ThemePalette.current().text,true);titleView.setTag("page_title");
         LinearLayout heading=row();heading.setMinimumHeight(dp(40));heading.setClipChildren(false);heading.setClipToPadding(false);heading.addView(titleView,new LinearLayout.LayoutParams(0,-2,1));pageToolbar=heading;
         if("游戏加速".equals(title)){
             FrameLayout notification=new FrameLayout(this);notification.setTag("home_message_button");int fill=ThemePalette.current().dark?0xFF1C2432:0xFFFFFFFF;notification.setBackground(GlassStyle.gradient(this,100,new int[]{fill,fill},0,0));GlassStyle.softShadow(notification,ThemePalette.current().dark?2:6);
             IconView bell=new IconView(this,"envelope",ThemePalette.current().dark?0xFFF1F5FA:0xFF1F2937);bell.setTag("home_message_envelope");notification.addView(bell,new FrameLayout.LayoutParams(dp(22),dp(22),Gravity.CENTER));
             notificationCount=text("",1,ThemePalette.TRANSPARENT,false);notificationCount.setTag("home_unread_dot");notificationCount.setBackground(GlassStyle.gradient(this,100,new int[]{0xFFFF6376,0xFFFF6376},0,0));FrameLayout.LayoutParams dot=new FrameLayout.LayoutParams(dp(7),dp(7),Gravity.TOP|Gravity.END);dot.setMargins(0,dp(5),dp(5),0);notification.addView(notificationCount,dot);
-            notification.setContentDescription("消息中心");notification.setFocusable(true);notification.setOnClickListener(v->startActivity(new Intent(this,MessageCenterActivity.class)));heading.addView(notification,new LinearLayout.LayoutParams(dp(40),dp(40)));gap(parent,16);updateMessageBadge();return;
+            notification.setContentDescription("消息中心");notification.setFocusable(true);notification.setOnClickListener(v->startActivity(new Intent(this,MessageCenterActivity.class)));heading.addView(notification,new LinearLayout.LayoutParams(dp(40),dp(40)));gap(parent,16);updateMessageBadge();return heading;
         }
         gap(parent,16);
+        return heading;
     }
 
     private void accountPage(String page) {
@@ -648,6 +848,14 @@ public final class MainActivity extends Activity {
 
     private GameCatalog.Game selectedGame() { return GameCatalog.ALL[game]; }
 
+    private boolean syncSavedGame() {
+        int saved = GameCatalog.index(GameSelection.savedPrimary(preferences).id);
+        if (saved == game) return false;
+        game = saved;
+        ThemePalette.reload(this);
+        return true;
+    }
+
     private void chooseGame(int index) {
         if (index==game) { navigate(0,0); return; }
         Runnable select=() -> {
@@ -731,8 +939,11 @@ public final class MainActivity extends Activity {
             pendingGameId=null;
             TunnelService.disconnect(this); record("停止游戏连接"); updateHomeState(); return;
         }
-        if (!selectedGame().installed(this)) {
-            showMessage("未检测到国际服", "请先安装或启用"+selectedGame().name+"国际服，再开始连接。"); return;
+        GameSelection selection = GameSelection.read(preferences, selectedGame());
+        GameCatalog.Game missing = selection.firstMissing(this);
+        if (missing != null) {
+            showMessage("未检测到国际服", "请先安装或启用" + missing.name + "国际服，再开始连接。");
+            return;
         }
         if (!hasConnectionIdentity()) { startActivity(new Intent(this,AccountActivity.class)); return; }
         if (AccountClient.selected(this).isEmpty()) { startActivity(new Intent(this,RoutesActivity.class)); return; }
@@ -760,7 +971,14 @@ public final class MainActivity extends Activity {
     }
     private void startPendingConnection() {
         if (pendingMatches()) {
-            TunnelService.connect(this,selectedGame()); record("启动"+selectedGame().name+"国际服连接");
+            GameSelection selection = GameSelection.read(preferences, selectedGame());
+            GameCatalog.Game missing = selection.firstMissing(this);
+            if (missing == null) {
+                TunnelService.connect(this, selection);
+                record("启动" + selectedGame().name + "国际服连接");
+            } else {
+                showMessage("未检测到国际服", "请先安装或启用" + missing.name + "国际服。");
+            }
         }
         pendingGameId=null; updateHomeState();
     }
@@ -786,7 +1004,11 @@ public final class MainActivity extends Activity {
         boolean warming=status.phase==TunnelService.Phase.WARMING_UP;
         boolean connecting = status.phase == TunnelService.Phase.CONNECTING || warming || stopping;
         boolean connected = status.connectedTo(selectedGame());
-        homeGameHint.setText(REGION+(selectedGame().installed(this)?" · 已安装":" · 未安装"));
+        GameSelection active = status.active() ? TunnelService.activeGames()
+                : GameSelection.read(preferences, GameSelection.savedPrimary(preferences));
+        int secondaryCount = active == null ? 0 : active.secondary().size();
+        homeGameHint.setText(secondaryCount > 0 ? REGION + " · " + (connected ? "同时加速 " : "另选 ") + secondaryCount + " 款次游戏"
+                : REGION + (selectedGame().installed(this) ? " · 已安装" : " · 未安装"));
         
         homeGameAction.setContentDescription(connected?"打开"+selectedGame().name+"国际服":connecting?"连接中，点击取消":"开始加速");
         homeGameCard.setClickable(false);
@@ -802,11 +1024,13 @@ public final class MainActivity extends Activity {
             networkWave.setActive(connected||status.phase==TunnelService.Phase.CONNECTING||warming);
             networkWave.setThroughput(traffic.up(),traffic.down());networkWave.setHostActive(resumed&&tab==0&&launchSplash==null);
         }
-        homeStatus.setText(stopping ? "正在停止连接" : warming ? "正在检测出口 IP 与通道稳定度..."
+        homeStatus.setText(stopping ? "正在停止连接" : status.startupNotice != 0 ? getString(status.startupNotice)
+                : warming ? "正在检测出口 IP 与通道稳定度..."
                 : connecting ? "正在建立加速通道..." : connected ? (status.message.isEmpty()?"加速已就绪":status.message)
                 : status.phase == TunnelService.Phase.FAILED ? "连接失败" : "尚未连接");
         homeStatus.setVisibility(connecting||status.phase==TunnelService.Phase.FAILED?View.VISIBLE:View.INVISIBLE);
-        homeStatus.setTextColor(status.active() ? ThemePalette.current().accent : ThemePalette.current().muted);
+        homeStatus.setTextColor(status.startupNotice != 0 ? ThemePalette.WARNING
+                : status.active() ? ThemePalette.current().accent : ThemePalette.current().muted);
         homeStatusDot.setBackground(shape(status.active() ? ThemePalette.current().accent : ThemePalette.current().muted, 5, ThemePalette.TRANSPARENT));
         homeHint.setText(connected ? getString(status.maintenanceWarning?R.string.overlay_home_maintenance:R.string.overlay_home_connected)
                 : stopping ? "正在停止旧隧道\n请稍候" : warming ? "点击可取消连接\n正在验证隧道内往返与真实出口"
@@ -817,7 +1041,11 @@ public final class MainActivity extends Activity {
         homeHint.setTextColor(status.maintenanceWarning || status.phase == TunnelService.Phase.FAILED ? ThemePalette.ERROR : ThemePalette.current().muted);
         homeHint.setVisibility(status.phase==TunnelService.Phase.FAILED?View.VISIBLE:View.GONE);
         String currentRoute=preferences.getString("forwarding_route_name","选择线路");
-        if(homeRouteName!=null&&!homeRouteName.getText().toString().equals(FlagView.name(currentRoute))){homeRouteName.setText(FlagView.name(currentRoute));if(routePill!=null){routePill.removeViewAt(0);routePill.addView(new FlagView(this,currentRoute),0,new LinearLayout.LayoutParams(dp(18),dp(18)));}}
+        if (homeRouteName != null) {
+            String displayName = FlagView.name(currentRoute);
+            if (!homeRouteName.getText().toString().equals(displayName)) homeRouteName.setText(displayName);
+            homeRouteFlag.setRoute(currentRoute);
+        }
         ProbeRunner.Snapshot quality=ProbeRunner.status();
         if (metricStatus != null) {
             metricStatus.setText(connected?(status.message.contains("不死鸟")?"不死鸟护航":status.message.contains("中转")?"中转护航":status.message.contains("优化")?"通道优化中":"加速护航"):connecting?"通道优化中":"未连接");

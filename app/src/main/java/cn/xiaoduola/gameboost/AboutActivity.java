@@ -51,7 +51,7 @@ public final class AboutActivity extends ClientActivity {
         LinearLayout badges=new LinearLayout(this);badges.setGravity(Gravity.CENTER);
         TextView version=chip("v"+BuildConfig.VERSION_NAME,true);version.setTag("about_version");badges.addView(version);
         LinearLayout.LayoutParams badgeGap=new LinearLayout.LayoutParams(-2,-2);badgeGap.setMarginStart(dp(8));badges.addView(chip("独立项目",false),badgeGap);hero.addView(badges);gap(hero,14);
-        TextView summary=label("专注 Supercell 国际服的游戏加速工具，\n支持专属游戏主题与在线客服。",14,ThemePalette.current().muted,false);summary.setGravity(Gravity.CENTER);hero.addView(summary,new LinearLayout.LayoutParams(-1,-2));gap(hero,18);
+        TextView summary=label("专注 Supercell 国际服的游戏加速工具，\n支持低价区加速并提高对局稳定性。",14,ThemePalette.current().muted,false);summary.setGravity(Gravity.CENTER);hero.addView(summary,new LinearLayout.LayoutParams(-1,-2));gap(hero,18);
         updateButton=new LinearLayout(this);updateButton.setGravity(Gravity.CENTER);updateButton.setMinimumHeight(dp(44));updateButton.setPadding(dp(18),dp(10),dp(18),dp(10));updateButton.setBackground(new PaletteGradientDrawable(this,100,PaletteGradientDrawable.CARD));GlassStyle.softShadow(updateButton,2);updateButton.setTag("about_check_update");
         checkIcon=new UpdateCheckIcon();checkIcon.setTag("about_check_spinner");updateButton.addView(checkIcon,new LinearLayout.LayoutParams(dp(20),dp(20)));
         TextView updateCheck=label("检查更新",15,ThemePalette.current().text,true);updateCheck.setTag("about_check_label");updateCheck.setSingleLine(true);updateCheck.setGravity(Gravity.CENTER_VERTICAL);updateCheck.setPadding(dp(8),0,0,0);updateButton.addView(updateCheck);

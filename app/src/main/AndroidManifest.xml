@@ -19,6 +19,7 @@
         <package android:name="com.supercell.clashroyale" />
         <package android:name="com.supercell.brawlstars" />
         <package android:name="com.supercell.hayday" />
+        <package android:name="com.supercell.boombeach" />
         <package android:name="com.android.vending" />
         <package android:name="com.google.android.gms" />
     </queries>

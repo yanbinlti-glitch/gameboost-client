@@ -3,6 +3,7 @@ package cn.xiaoduola.gameboost;
 import android.animation.ValueAnimator;
 import android.content.ComponentCallbacks;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Insets;
@@ -10,7 +11,9 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -28,7 +31,6 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 import java.util.Locale;
 
@@ -39,13 +41,22 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
 
     static final long IDLE_MS=2500, REMIND_MS=60000;
     record State(boolean running,long startedAt,String routeName,String connection,
-                 boolean warning,boolean billingEnabled) { }
+                 boolean warning,NetworkRecovery.Status network) {
+        State(boolean running,long startedAt,String routeName,String connection,boolean warning) {
+            this(running,startedAt,routeName,connection,warning,NetworkRecovery.Status.NORMAL);
+        }
+    }
     interface Controls {
         State state();
-        void billing(boolean enabled);
         void switchNode();
         void endGame();
         default void startGame() {}
+        default boolean networkCheckAvailable() { return false; }
+        default void checkNetwork() {}
+        default java.util.List<GameCatalog.Game> switchableGames() { return java.util.Collections.emptyList(); }
+        default boolean canSwitchGames() { return !switchableGames().isEmpty(); }
+        default GameCatalog.Game foregroundGame() { return null; }
+        default boolean switchGame(GameCatalog.Game game) { return false; }
     }
     private final Context context;
     private final Controls controls;
@@ -55,14 +66,15 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
     private BellBubble bubble;
     private ScrollView card;
     private TextView duration,status,connection,warningIcon,endGame,channelDot;
-    private LinearLayout warning;
-    private Switch billing;
+    private LinearLayout warning, gameTabs, statusPage, gameChoices;
+    private TextView statusTab, gamesTab, networkMode, networkDot;
+    private boolean showingGames;
     private WindowManager.LayoutParams params;
     private final Rect area=new Rect();
     private ValueAnimator pulse,snap,reveal;
     private OverlayEntryAnimation entry;
     private boolean entryPlayed;
-    private boolean requested,closed,registered,expanded,dockedRight,rendering,wasWarning,dragging;
+    private boolean requested,closed,registered,expanded,dockedRight,wasWarning,dragging;
     private float ballX,ballY,downX,downY,originX,originY;
     private long remindAt;
     private long endConfirmUntil;
@@ -128,7 +140,8 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
     private void update() {
         if (!requested || closed) return;
         if(root!=null&&paletteVersion!=ThemePalette.revision()){
-            boolean open=expanded;float x=ballX,y=ballY;long confirm=endConfirmUntil;detach();paletteVersion=ThemePalette.revision();attach();expanded=open;ballX=x;ballY=y;endConfirmUntil=confirm;
+            boolean open=expanded, gamesOpen=showingGames;float x=ballX,y=ballY;long confirm=endConfirmUntil;detach();paletteVersion=ThemePalette.revision();attach();expanded=open;ballX=x;ballY=y;endConfirmUntil=confirm;
+            if (open && gamesOpen && controls.canSwitchGames()) setGamePage(true, false);
             if(confirm>SystemClock.elapsedRealtime()){endGame.setText(R.string.overlay_end_confirm);handler.postDelayed(resetEnd,confirm-SystemClock.elapsedRealtime());}relayout();
         }
         State state=controls.state();
@@ -162,6 +175,18 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
         value.setBackground(shape(ThemePalette.tonal(ThemePalette.C_223A8170),ThemePalette.tonal(ThemePalette.C_554BE3B0))); value.setTag(tag);
         value.setOnClickListener(v -> { wake(); click.run(); }); return value;
     }
+    private TextView statusDot(String tag) {
+        TextView dot = new TextView(context);
+        dot.setTag(tag);
+        dot.setText("●");
+        dot.setTextSize(10);
+        dot.setTextColor(ThemePalette.current().accent);
+        dot.setIncludeFontPadding(false);
+        dot.setGravity(Gravity.CENTER);
+        dot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return dot;
+    }
+
     private void gap(LinearLayout parent,int height) {
         parent.addView(new View(context),new LinearLayout.LayoutParams(1,dp(height)));
     }
@@ -171,12 +196,16 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
         bubble=new BellBubble(context);
         bubble.setTag("overlay_bubble");
         bubble.setContentDescription(context.getString(R.string.overlay_bubble_description));
-        bubble.setOnClickListener(v -> { wake(); expanded=!expanded; relayout(); scheduleIdle(); });
+        bubble.setOnClickListener(v -> {
+            wake(); expanded=!expanded;
+            setGamePage(false, false);
+            relayout(); scheduleIdle();
+        });
         root.addView(bubble,new FrameLayout.LayoutParams(dp(42),dp(42)));
         card=new ElasticScrollView(context); card.setTag("overlay_panel");
         card.setBackground(ThemePalette.current().dark?GlassStyle.surface(context,20,GlassStyle.NORMAL):shape(ThemePalette.tonal(ThemePalette.C_E60D1B26),ThemePalette.tonal(ThemePalette.C_384BE3B0)));card.setElevation(dp(6));if(ThemePalette.current().dark)GlassStyle.softShadow(card,3);
-        LinearLayout content=new LinearLayout(context); content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(12),dp(8),dp(12),dp(10)); card.addView(content);
+        LinearLayout panel=new LinearLayout(context); panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(12),dp(8),dp(12),dp(10)); card.addView(panel);
         LinearLayout header=new LinearLayout(context); header.setGravity(Gravity.CENTER_VERTICAL);
         ImageView miniBell=new RoundBrandIcon(context);miniBell.setTag("overlay_brand_icon");miniBell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams brandParams=new LinearLayout.LayoutParams(dp(28),dp(28));brandParams.setMarginEnd(dp(8));header.addView(miniBell,brandParams);
@@ -187,7 +216,27 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
         collapse.setContentDescription(context.getString(R.string.overlay_collapse));
         collapse.setMinHeight(0); collapse.setPadding(0,0,0,0); collapse.setTextSize(24);
         collapse.setBackground(shape(ThemePalette.tonal(ThemePalette.C_144BE3B0),ThemePalette.tonal(ThemePalette.C_244BE3B0)));
-        header.addView(collapse,new LinearLayout.LayoutParams(dp(36),dp(36))); content.addView(header);
+        header.addView(collapse,new LinearLayout.LayoutParams(dp(36),dp(36))); panel.addView(header);
+        if (!controls.switchableGames().isEmpty()) {
+            gameTabs = new LinearLayout(context);
+            gameTabs.setTag("overlay_game_tabs");
+            gameTabs.setPadding(dp(3), dp(3), dp(3), dp(3));
+            ThemePalette palette = ThemePalette.current();
+            gameTabs.setBackground(shape(ThemePalette.alpha(palette.muted, .10f), ThemePalette.alpha(palette.line, .55f)));
+            statusTab = overlayTab(R.string.overlay_status_tab, "overlay_status_tab", false);
+            gamesTab = overlayTab(R.string.overlay_switch_game, "overlay_switch_game", true);
+            statusTab.setSelected(true);
+            gameTabs.addView(statusTab, new LinearLayout.LayoutParams(0, -2, 1));
+            gameTabs.addView(gamesTab, new LinearLayout.LayoutParams(0, -2, 1));
+            LinearLayout.LayoutParams tabsParams = new LinearLayout.LayoutParams(-1, -2);
+            tabsParams.topMargin = dp(6);
+            panel.addView(gameTabs, tabsParams);
+        }
+        statusPage = new LinearLayout(context);
+        statusPage.setOrientation(LinearLayout.VERTICAL);
+        statusPage.setTag("overlay_status_page");
+        panel.addView(statusPage);
+        LinearLayout content = statusPage;
         gap(content,6);
         status=new TextView(context); status.setTextSize(14); status.setTextColor(ThemePalette.current().text);
         status.setIncludeFontPadding(false);status.setGravity(Gravity.CENTER_VERTICAL);
@@ -196,14 +245,13 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
         gap(content,6);
         LinearLayout metrics=new LinearLayout(context); metrics.setGravity(Gravity.CENTER_VERTICAL);
         metrics.setPadding(dp(8),dp(6),dp(8),dp(6)); metrics.setBackground(shape(ThemePalette.tonal(ThemePalette.C_163A8170),ThemePalette.tonal(ThemePalette.C_244BE3B0)));
-        channelDot=new TextView(context); channelDot.setText("●"); channelDot.setTextSize(10); channelDot.setTextColor(ThemePalette.current().accent);
-        channelDot.setIncludeFontPadding(false);channelDot.setGravity(Gravity.CENTER);
+        channelDot = statusDot("overlay_channel_dot");
         boolean large=context.getResources().getConfiguration().fontScale>1.3f;
         if(large)metrics.setOrientation(LinearLayout.VERTICAL);
         LinearLayout modeRow=new LinearLayout(context);modeRow.setGravity(Gravity.CENTER_VERTICAL);modeRow.addView(channelDot,new LinearLayout.LayoutParams(dp(15),-2));
         connection=new TextView(context); connection.setTextSize(12); connection.setTextColor(ThemePalette.current().accent);
         connection.setIncludeFontPadding(false);connection.setGravity(Gravity.CENTER_VERTICAL);
-        connection.setMaxLines(2);modeRow.addView(connection,new LinearLayout.LayoutParams(0,-2,1));
+        connection.setMaxLines(2);connection.setTag("overlay_connection");modeRow.addView(connection,new LinearLayout.LayoutParams(0,-2,1));
         metrics.addView(modeRow,large?new LinearLayout.LayoutParams(-1,-2):new LinearLayout.LayoutParams(0,-2,1));
         duration=new TextView(context); duration.setTextSize(19); duration.setTextColor(ThemePalette.current().text);
         duration.setIncludeFontPadding(false);duration.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
@@ -213,15 +261,32 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
         duration.setContentDescription(context.getString(R.string.overlay_duration));
         metrics.addView(duration,new LinearLayout.LayoutParams(
                 large?-1:dp(100),dp(40))); content.addView(metrics);
-        gap(content,6);
-        billing=new Switch(context); billing.setText(R.string.overlay_billing); billing.setTextSize(14);
-        billing.setIncludeFontPadding(false);billing.setGravity(Gravity.CENTER_VERTICAL);
-        billing.setTextColor(ThemePalette.current().text); billing.setMinHeight(dp(48)); billing.setTag("overlay_billing");
-        billing.setThumbTintList(new android.content.res.ColorStateList(
-                new int[][]{{android.R.attr.state_checked},{}},new int[]{ThemePalette.current().accent,ThemePalette.current().muted}));
-        billing.setOnCheckedChangeListener((view,enabled) -> { if (!rendering) controls.billing(enabled); });
-        content.addView(billing);
-        content.addView(text(R.string.overlay_billing_hint,12,ThemePalette.current().muted,false));
+        if (controls.networkCheckAvailable()) {
+            LinearLayout networkRow = new LinearLayout(context);
+            networkRow.setGravity(Gravity.CENTER_VERTICAL);
+            networkRow.setPaddingRelative(dp(8),0,0,0);
+            ThemePalette palette = ThemePalette.current();
+            networkDot = statusDot("overlay_network_dot");
+            networkRow.addView(networkDot, new LinearLayout.LayoutParams(dp(15),-2));
+            networkMode = new TextView(context);
+            networkMode.setTag("overlay_network_mode");
+            networkMode.setTextSize(12);
+            networkMode.setIncludeFontPadding(false);
+            networkMode.setTextColor(palette.muted);
+            networkRow.addView(networkMode, new LinearLayout.LayoutParams(0,-2,1));
+            TextView check = button(R.string.overlay_current_network, "overlay_detect_network", controls::checkNetwork);
+            check.setContentDescription(context.getString(R.string.overlay_current_network_action));
+            check.setTooltipText(context.getString(R.string.network_detect));
+            check.setTextSize(12);
+            check.setTextColor(palette.accent);
+            check.setBackground(GlassStyle.pill(context,palette.accent));
+            check.setMinHeight(dp(32));
+            check.setPadding(dp(8),dp(5),dp(8),dp(5));
+            networkRow.addView(check, new LinearLayout.LayoutParams(-2,-2));
+            LinearLayout.LayoutParams detail = new LinearLayout.LayoutParams(-1,-2);
+            detail.topMargin=dp(6);
+            content.addView(networkRow,detail);
+        }
         warning=new LinearLayout(context); warning.setOrientation(LinearLayout.VERTICAL); warning.setTag("overlay_warning");
         warning.setPadding(dp(10),dp(8),dp(10),dp(8)); warning.setBackground(shape(ThemePalette.tonal(ThemePalette.C_20FFB300),ThemePalette.tonal(ThemePalette.C_55FFB300)));
         warningIcon=text(R.string.overlay_maintenance_title,14,ThemePalette.WARNING,true); warning.addView(warningIcon);
@@ -232,7 +297,7 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
             expanded=false; relayout(); scheduleIdle();
         }),new LinearLayout.LayoutParams(0,-2,1));
         actions.addView(button(R.string.overlay_maintenance_switch,"overlay_switch_node",controls::switchNode),new LinearLayout.LayoutParams(0,-2,1));
-        warning.addView(actions); content.addView(warning,5);
+        warning.addView(actions); content.addView(warning,4);
         gap(content,8);
         endGame=button(R.string.overlay_end_game,"overlay_end_game",() -> {
             long now=SystemClock.elapsedRealtime();
@@ -252,6 +317,14 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
         startGame.setTextColor(ThemePalette.current().accent);startGame.setBackground(GlassStyle.pill(context,ThemePalette.current().accent));
         LinearLayout.LayoutParams left=new LinearLayout.LayoutParams(0,-2,1);left.setMargins(0,0,dp(5),0);bottomActions.addView(startGame,left);
         LinearLayout.LayoutParams right=new LinearLayout.LayoutParams(0,-2,1);right.setMargins(dp(5),0,0,0);bottomActions.addView(endGame,right);content.addView(bottomActions);
+        if (gameTabs != null) {
+            gameChoices = new LinearLayout(context);
+            gameChoices.setOrientation(LinearLayout.VERTICAL);
+            gameChoices.setPadding(0, dp(12), 0, dp(4));
+            gameChoices.setTag("overlay_game_choices");
+            gameChoices.setVisibility(View.GONE);
+            panel.addView(gameChoices);
+        }
         new PaletteWidgets().apply(card);
         root.addView(card);
         params=new WindowManager.LayoutParams(dp(42),dp(42),WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -286,24 +359,112 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
         scheduleIdle();
     }
 
+    private TextView overlayTab(int label, String tag, boolean games) {
+        ThemePalette palette = ThemePalette.current();
+        TextView tab = button(label, tag, () -> {
+            if (games && !controls.canSwitchGames()) return;
+            setGamePage(games, true);
+            relayout();
+        });
+        tab.setMinHeight(dp(32));
+        tab.setPadding(dp(4), dp(5), dp(4), dp(5));
+        tab.setTextSize(12);
+        int[] selected = {android.R.attr.state_selected};
+        tab.setTextColor(new ColorStateList(new int[][]{selected, {}}, new int[]{palette.accent, palette.muted}));
+        StateListDrawable background = new StateListDrawable();
+        background.addState(selected, shape(ThemePalette.alpha(palette.accent, .15f), ThemePalette.alpha(palette.accent, .36f)));
+        background.addState(new int[0], new ColorDrawable(ThemePalette.TRANSPARENT));
+        tab.setBackground(background);
+        return tab;
+    }
+
+    private void setGamePage(boolean games, boolean animate) {
+        if (gameTabs == null || showingGames == games) return;
+        showingGames = games;
+        statusTab.setSelected(!games);
+        gamesTab.setSelected(games);
+        statusPage.setVisibility(games ? View.GONE : View.VISIBLE);
+        gameChoices.setVisibility(games ? View.VISIBLE : View.GONE);
+        if (games) showGameChoices();
+        card.scrollTo(0, 0);
+        if (animate) UiMotion.enter(games ? gameChoices : statusPage);
+    }
+
+    private void showGameChoices() {
+        gameChoices.removeAllViews();
+        LinearLayout row = null;
+        int index = 0;
+        for (GameCatalog.Game target : controls.switchableGames()) {
+            if (index++ % 3 == 0) {
+                row = new LinearLayout(context);
+                row.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+                rowParams.bottomMargin = dp(8);
+                gameChoices.addView(row, rowParams);
+            }
+            row.addView(gameChoice(target), new LinearLayout.LayoutParams(dp(60), dp(58)));
+        }
+    }
+
+    private View gameChoice(GameCatalog.Game target) {
+        ThemePalette palette = ThemePalette.current();
+        boolean current = target == controls.foregroundGame();
+        boolean installed = target.installed(context);
+        FrameLayout option = new FrameLayout(context);
+        option.setTag("overlay_game_" + target.id);
+        option.setContentDescription(current ? context.getString(R.string.overlay_current_game, target.name) : target.name);
+        option.setTooltipText(target.name);
+        option.setSelected(current);
+        option.setFocusable(true);
+        option.setEnabled(installed);
+        if (current) {
+            option.setBackground(new android.graphics.drawable.InsetDrawable(
+                    shape(ThemePalette.alpha(palette.accent,.12f), ThemePalette.alpha(palette.accent,.65f)), dp(3), dp(2), dp(3), dp(2)));
+        }
+        GameIconView icon = new GameIconView(context);
+        icon.setArtwork(target.artwork);
+        icon.setAlpha(installed ? 1f : .42f);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        option.addView(icon, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
+        option.setOnClickListener(view -> {
+            if (!installed || !controls.canSwitchGames() || !controls.switchGame(target)) return;
+            expanded = false;
+            setGamePage(false, false);
+            relayout();
+            scheduleIdle();
+        });
+        return option;
+    }
+
     private void render(State state) {
-        rendering=true;
-        try { billing.setChecked(state.billingEnabled()); }
-        finally { rendering=false; }
         duration.setText(duration(SystemClock.elapsedRealtime(),state.startedAt()));
         status.setText(state.routeName());
-        connection.setText(state.connection());
+        String diagnostic = state.network().message(context);
+        connection.setText(diagnostic.isEmpty() ? state.connection() : diagnostic);
+        int ink = state.network().abnormal() ? ThemePalette.WARNING : ThemePalette.current().accent;
+        connection.setTextColor(ink);
+        channelDot.setTextColor(ink);
+        if (networkMode != null) {
+            String mode = state.network().mode(context);
+            networkMode.setText(mode.isEmpty() ? context.getString(R.string.overlay_network_unknown) : mode);
+            networkDot.setTextColor(ink);
+        }
         boolean phoenix=lastConnection!=null && !lastConnection.equals(state.connection())
                 && (state.connection().contains("不死鸟") || state.connection().contains("备选")
                     || state.connection().contains("恢复") || state.connection().contains("探路"));
         lastConnection=state.connection();
-        if (phoenix) { expanded=true; wake(); }
+        if (phoenix) { expanded=true; setGamePage(false, false); wake(); }
         if (entry!=null&&(phoenix||state.warning()||!UiMotion.enabled())) cancelEntry(true);
         warning.setVisibility(state.warning()?View.VISIBLE:View.GONE);
+        if (gameTabs != null) {
+            boolean allowSwitching = controls.canSwitchGames();
+            if (!allowSwitching) setGamePage(false, false);
+            gameTabs.setVisibility(allowSwitching ? View.VISIBLE : View.GONE);
+        }
         bubble.warning=state.warning(); bubble.invalidate();
         if (state.warning()) {
             if (!wasWarning || (remindAt>0 && SystemClock.elapsedRealtime()>=remindAt)) {
-                expanded=true; remindAt=SystemClock.elapsedRealtime()+REMIND_MS; wake();
+                expanded=true; setGamePage(false, false); remindAt=SystemClock.elapsedRealtime()+REMIND_MS; wake();
             }
         } else remindAt=0;
         wasWarning=state.warning();
@@ -366,7 +527,7 @@ boolean entering=expanded&&card.getVisibility()!=View.VISIBLE;card.setVisibility
             case MotionEvent.ACTION_MOVE:
                 float dx=event.getRawX()-downX,dy=event.getRawY()-downY;
                 if (event.getPointerCount()==1 && (dragging || Math.hypot(dx,dy)>ViewConfiguration.get(context).getScaledTouchSlop())) {
-                    dragging=true; expanded=false;
+                    dragging=true; expanded=false; setGamePage(false, false);
                     moveTo(originX+dx,originY+dy);
                 }
                 return true;
@@ -432,6 +593,7 @@ boolean entering=expanded&&card.getVisibility()!=View.VISIBLE;card.setVisibility
             try { windows.removeViewImmediate(root); } catch (RuntimeException ignored) { }
         }
         root=null; bubble=null; warningIcon=null; endGame=null; channelDot=null;
+        gameTabs=null; gameChoices=null; statusPage=null; statusTab=null; gamesTab=null; networkMode=null; networkDot=null; showingGames=false;
     }
 
     @Override public void close() {

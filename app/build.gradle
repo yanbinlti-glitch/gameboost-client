@@ -11,8 +11,8 @@ android {
         applicationId 'cn.xiaoduola.gameboost'
         minSdk 26
         targetSdk 35
-        versionCode 179
-        versionName '2.0.7'
+        versionCode 183
+        versionName '2.1.1'
         buildConfigField 'String', 'PLATFORM_URL', '"https://zzz.longyanbin.top"'
     }
 
@@ -28,6 +28,9 @@ android {
     buildTypes {
         release {
             minifyEnabled false
+            if (providers.gradleProperty('useExistingAppSigning').orNull == 'true') {
+                signingConfig signingConfigs.debug
+            }
         }
     }
 

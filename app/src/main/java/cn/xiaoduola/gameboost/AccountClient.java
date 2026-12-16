@@ -2,6 +2,7 @@ package cn.xiaoduola.gameboost;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -114,10 +115,13 @@ final class AccountClient {
             try(InputStream in=stream;ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] block=new byte[8192];int n;while((n=in.read(block))!=-1){if(out.size()+n>2*1024*1024)throw new java.io.IOException("附件超过大小上限");out.write(block,0,n);}if(status<200||status>=300){String error="附件请求未完成";try{error=new JSONObject(out.toString("UTF-8")).optString("error",error);}catch(Exception ignored){}throw new Error(status,error);}return out.toByteArray();}
         }finally{http.disconnect();}
     }
-    static JSONObject call(Context context,String path,JSONObject data)throws Exception{synchronized(REQUEST_LOCK){
+    static JSONObject call(Context context,String path,JSONObject data)throws Exception{
+        return call(context,path,data,null);
+    }
+    private static JSONObject call(Context context,String path,JSONObject data,android.net.Network network)throws Exception{synchronized(REQUEST_LOCK){
         JSONObject store=state(context),account=store.optJSONObject("account");boolean auth=!path.startsWith("/api/customer/auth/")&&!path.equals("/api/customer/capabilities")&&(!path.equals("/api/customer/bootstrap")||account!=null);
         if(auth&&account==null)throw new Error(401,"请先登录账号");
-        try{return raw(context,path,data,auth?account.getString("access_token"):null);}catch(Error error){
+        try{return raw(context,path,data,auth?account.getString("access_token"):null,network);}catch(Error error){
             if(error.status!=401||!auth)throw error;JSONObject fresh;
             String refreshRequest=account.optString("refresh_request");
             if(refreshRequest.isEmpty()){
@@ -126,7 +130,7 @@ final class AccountClient {
                 save(context,store);
             }
             try{fresh=raw(context,"/api/customer/auth/refresh",
-                    data("refresh_token",account.getString("refresh_token"),"request_id",refreshRequest),null);}
+                    data("refresh_token",account.getString("refresh_token"),"request_id",refreshRequest),null,network);}
             catch(Error expired){
                 if(expired.status==401 && expired.authorizationEnded()){
                     store.remove("account");
@@ -137,7 +141,7 @@ final class AccountClient {
             account.put("access_token",fresh.getString("access_token")).put("refresh_token",fresh.getString("refresh_token")).put("expires_at",fresh.getDouble("expires_at"));
             account.remove("refresh_request");
             save(context,store);
-            return raw(context,path,data,account.getString("access_token"));
+            return raw(context,path,data,account.getString("access_token"),network);
         }
     }}
     static void finishLogin(Context context,JSONObject account)throws Exception{synchronized(REQUEST_LOCK){
@@ -277,13 +281,22 @@ final class AccountClient {
         JSONObject pick=null;
         for(int i=0;i<nodes.length();i++){
             JSONObject node=nodes.getJSONObject(i);
-            if (DeviceClient.ingressBlocked(node)) continue;
+            if (DeviceClient.ingressBlocked(node) || DeviceClient.RouteLoad.of(node)==DeviceClient.RouteLoad.FULL) continue;
             if (node.getString("id").equals(previous)) return node;
             if (node.optBoolean("usable") && (pick==null || node.optBoolean("preferred"))) pick=node;
         }
         return pick;
     }
     static void select(Context context,JSONObject node)throws Exception{context.getSharedPreferences("prototype",Context.MODE_PRIVATE).edit().putString("account_node_id",node.getString("id")).putString("forwarding_route_name",node.getString("name")).apply();}
+    static void refreshSelectedRouteName(Context context, JSONObject node) {
+        String id = node.optString("id");
+        String name = node.optString("name");
+        if (id.isEmpty() || name.isEmpty() || !id.equals(selected(context))) return;
+        SharedPreferences preferences = context.getSharedPreferences("prototype", Context.MODE_PRIVATE);
+        if (!name.equals(preferences.getString("forwarding_route_name", ""))) {
+            preferences.edit().putString("forwarding_route_name", name).apply();
+        }
+    }
     static DeviceClient.Route route(Context context,GameCatalog.Game game,String attempt,
                                     boolean renewing,
                                     java.util.function.BooleanSupplier active)throws Exception {
@@ -291,7 +304,12 @@ final class AccountClient {
     }
     static DeviceClient.Route route(Context context,GameCatalog.Game game,String attempt,
                                     boolean renewing,boolean switchLanding,
-                                    java.util.function.BooleanSupplier active)throws Exception{synchronized(REQUEST_LOCK){
+                                    java.util.function.BooleanSupplier active)throws Exception{
+        return route(context,game,attempt,renewing,switchLanding,active,null);
+    }
+    static DeviceClient.Route route(Context context,GameCatalog.Game game,String attempt,
+                                    boolean renewing,boolean switchLanding,
+                                    java.util.function.BooleanSupplier active,android.net.Network network)throws Exception{synchronized(REQUEST_LOCK){
         if(!active.getAsBoolean())return null;
         if(!logged(context))throw new Error(401,"请先登录账号");
         JSONObject store=state(context);
@@ -326,7 +344,7 @@ final class AccountClient {
                 .put("device_id",store.getString("account_device_id")).put("node_id",node).put("game_id",game.id)
                 .put("transport","kcp").put("engine",DeviceClient.ENGINE)
                 .put("attempt_id",attempt).put("generation",attempt);
-        JSONObject response=call(context,"/api/customer/connect",query);store=state(context);
+        JSONObject response=call(context,"/api/customer/connect",query,network);store=state(context);
         if(!attempt.equals(response.getString("generation")))
             throw new IllegalStateException("线路响应与当前连接代次不一致");
         save(context,store.put("lease_issued",true));

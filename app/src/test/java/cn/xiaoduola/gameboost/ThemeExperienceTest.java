@@ -89,8 +89,8 @@ public class ThemeExperienceTest {
     }
     private static final class Controls implements FloatingOverlayManager.Controls {
         int launches,ends;boolean running=true;
-        @Override public FloatingOverlayManager.State state(){return new FloatingOverlayManager.State(running,SystemClock.elapsedRealtime(),"测试线路","中转护航 · 双通道",false,true);}
-        @Override public void billing(boolean enabled){}@Override public void switchNode(){}@Override public void startGame(){launches++;}@Override public void endGame(){ends++;running=false;}
+        @Override public FloatingOverlayManager.State state(){return new FloatingOverlayManager.State(running,SystemClock.elapsedRealtime(),"测试线路","中转护航 · 双通道",false);}
+        @Override public void switchNode(){}@Override public void startGame(){launches++;}@Override public void endGame(){ends++;running=false;}
     }
     @Test public void overlayActionsAreEqualWidthWithTenDpGapAndLaunchCollapses()throws Exception{
         Controls controls=new Controls();try(FloatingOverlayManager manager=new FloatingOverlayManager(context,controls)){manager.start();android.widget.FrameLayout root=ReflectionHelpers.getField(manager,"root");root.findViewWithTag("overlay_bubble").performClick();WindowManager.LayoutParams params=ReflectionHelpers.getField(manager,"params");render(root,"overlay-actions",params.width,params.height);View start=root.findViewWithTag("overlay_start_game"),end=root.findViewWithTag("overlay_end_game");assertEquals(start.getWidth(),end.getWidth());assertEquals(10,end.getLeft()-start.getRight());assertEquals(start.getHeight(),end.getHeight());assertTrue(start.getHeight()<=52);start.performClick();assertEquals(1,controls.launches);assertEquals(View.GONE,root.findViewWithTag("overlay_panel").getVisibility());}

@@ -29,7 +29,12 @@ final class IconView extends View {
         super(context);
         this.name = name;
         brandBell=("bell".equals(name)||"bell_solid".equals(name))?context.getDrawable(R.drawable.ic_launcher_bell_blue).mutate():null;
-        int originalAsset=switch(name){case "supercell_store"->R.drawable.supercell_store_mark;case "supercell_support"->R.drawable.supercell_support_logo;default->0;};
+        int originalAsset=switch(name){
+            case "supercell_store" -> R.drawable.supercell_store_mark;
+            case "supercell_support" -> R.drawable.supercell_support_logo;
+            case "ippure_leaf" -> R.drawable.ippure_leaf;
+            default -> 0;
+        };
         originalBrand=originalAsset==0?null:context.getDrawable(originalAsset).mutate();
         if(originalBrand instanceof android.graphics.drawable.BitmapDrawable bitmap)bitmap.setFilterBitmap(true);
         idBorder="supercell_id".equals(name)?new android.graphics.LinearGradient(1,2,23,22,new int[]{0xFF397BFF,0xFF943DFF,0xFFF13DDB},null,android.graphics.Shader.TileMode.CLAMP):null;
@@ -63,7 +68,13 @@ final class IconView extends View {
         sampledBrand=stage;
     }
 
-    private float brandContentExtent(){return "supercell_store".equals(name)?13f:15.6f;}
+    private float brandContentExtent(){
+        return switch(name){
+            case "supercell_store" -> 13f;
+            case "ippure_leaf" -> 16f;
+            default -> 15.6f;
+        };
+    }
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
@@ -72,7 +83,12 @@ final class IconView extends View {
         canvas.translate((getWidth() - size) / 2f, (getHeight() - size) / 2f);
         if(originalBrand instanceof android.graphics.drawable.BitmapDrawable drawable){
             float unit=size/24f;
-            paint.setShader(null);paint.clearShadowLayer();paint.setStyle(Paint.Style.FILL);paint.setColor("supercell_store".equals(name)?0xFFFFCC4D:0xFF000000);
+            paint.setShader(null);paint.clearShadowLayer();paint.setStyle(Paint.Style.FILL);
+            paint.setColor(switch(name){
+                case "supercell_store" -> 0xFFFFCC4D;
+                case "ippure_leaf" -> 0xFF0D1B27;
+                default -> 0xFF000000;
+            });
             bounds.set(BRAND_FRAME_INSET*unit,BRAND_FRAME_INSET*unit,(24-BRAND_FRAME_INSET)*unit,(24-BRAND_FRAME_INSET)*unit);canvas.drawRoundRect(bounds,BRAND_FRAME_RADIUS*unit,BRAND_FRAME_RADIUS*unit,paint);
             android.graphics.Bitmap original=drawable.getBitmap();float scale=size*brandContentExtent()/24f/Math.max(original.getWidth(),original.getHeight());
             float width=original.getWidth()*scale,height=original.getHeight()*scale;bounds.set((size-width)/2f,(size-height)/2f,(size+width)/2f,(size+height)/2f);

@@ -23,7 +23,7 @@ final class SoftUi {
         button.setContentDescription("返回");button.setFocusable(true);button.setOnClickListener(v->action.run());UiMotion.bindPress(button);return button;
     }
     static View badge(Context c,String symbol){
-        if("supercell_id".equals(symbol)||"supercell_store".equals(symbol)||"supercell_support".equals(symbol)){IconView icon=new IconView(c,symbol,0xFFFFFFFF);icon.setTag("functional_icon_badge_"+symbol);icon.setLayoutParams(new LinearLayout.LayoutParams(dp(c,36),dp(c,36)));return icon;}
+        if("supercell_id".equals(symbol)||"supercell_store".equals(symbol)||"supercell_support".equals(symbol)||"ippure_leaf".equals(symbol)){IconView icon=new IconView(c,symbol,0xFFFFFFFF);icon.setTag("functional_icon_badge_"+symbol);icon.setLayoutParams(new LinearLayout.LayoutParams(dp(c,36),dp(c,36)));return icon;}
         int i=switch(symbol){case "key","bolt","pulse","trophy"->0;case "bell","envelope","repair"->1;case "chat","shield","diamond"->2;case "info","devices","person"->3;case "log","refresh","wallet"->4;default->5;};
         int[] pastel={0xFFFEF3C7,0xFFEDE9FE,0xFFDCFCE7,0xFFDBEAFE,0xFFCFFAFE,0xFFF1F5F9};
         int[] ink={0xFFBC8616,0xFF9562D4,0xFF279879,0xFF337EE2,0xFF169DAD,0xFF7F899B};

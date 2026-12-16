@@ -1,4 +1,4 @@
-<h1 align="center">小哆啦 · GameBoost</h1>
+<h1 align="center">Duola加速器</h1>
 
 <p align="center">面向 Supercell 国际服的 Android 游戏加速客户端，使用自研 Duola Core。</p>
 
@@ -22,9 +22,9 @@
 
 ## 下载安装
 
-首个公开版本为 **v2.0.7**，Android 内部版本号为 `179`，包名为 `cn.xiaoduola.gameboost`。
+当前源码版本为 **v2.1.1**，Android 内部版本号为 `183`，包名为 `cn.xiaoduola.gameboost`。
 
-1. 打开 [Android 首发 Release](https://github.com/yanbinlti-glitch/gameboost-client/releases/tag/v2.0.7)，在 **Assets** 下载 `GameBoost-v2.0.7-android.apk`。
+1. 打开 [Android Releases](https://github.com/yanbinlti-glitch/gameboost-client/releases/latest)，在 **Assets** 下载 `GameBoost-v<版本号>-android.apk`。
 2. 安装后登录账号，在「游戏」中选择已安装的国际服。回到「加速」，选择线路、开始加速并授权 Android VPN。
 3. 如需核对下载文件，使用同页的 `SHA256SUMS.txt`。
 
@@ -32,12 +32,13 @@
 
 ## 支持的游戏和功能
 
-- 部落冲突、皇室战争、荒野乱斗、卡通农场，均为国际服。
-- 选择节点与线路，使用 Duola Core 的路径探测、切换和故障恢复。
+- 部落冲突、皇室战争、荒野乱斗、卡通农场国际服。海岛奇兵国际服可加入多游戏加速，作为次游戏。
+- 选择线路时查看负载和地区国旗，使用 Duola Core 的路径探测、切换和故障恢复。
+- 支持多游戏加速，可在悬浮窗切换已加入的游戏。
 - 邮箱登录、设备中心、会员卡密兑换、订单与在线客服。
-- 浅色／深色主题及 Supercell 官方网页入口。
+- 浅色／深色主题、Supercell 官方网页及 IP 纯净度查询。
 
-本仓库包含 Android 客户端。加速服务需要账号和配套服务节点，本版本对应服务端 0.9.1。
+本仓库包含 Android 客户端。加速服务需要账号和配套服务节点，本版本配套服务端 v0.9.7。
 
 ## 从源码构建
 
@@ -47,10 +48,13 @@
 
 ```powershell
 ./Build-Apk.ps1
-./Build-Apk.ps1 -Test -Lint
 ```
 
-Windows 脚本支持通过 `-ToolsRoot` 或 `GAMEBOOST_TOOLS_ROOT` 指定共享工具目录。调试 APK 默认生成在 `output/apk/`，签名密钥由本机保管。`-Offline` 适用于依赖已缓存的环境。
+```powershell
+./Build-Apk.ps1 -Release -Test -Lint
+```
+
+安装包默认归档至 `安装包/v<版本号>/`。使用 `-Release` 会以本机保管的原客户端签名生成可覆盖更新的 APK，常规运行会生成调试 APK。可以通过 `-ApkOutput` 临时指定输出目录。Windows 脚本支持 `-ToolsRoot` 和 `GAMEBOOST_TOOLS_ROOT`，依赖已缓存时可加 `-Offline`。
 
 **通过 Gradle Wrapper 构建未签名的 Release APK**
 

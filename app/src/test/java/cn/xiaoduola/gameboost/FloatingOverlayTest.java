@@ -12,7 +12,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.Switch;
 import android.widget.TextView;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -42,15 +41,24 @@ public final class FloatingOverlayTest {
         ShadowSettings.setCanDrawOverlays(true);
     }
     private static final class Controls implements FloatingOverlayManager.Controls {
-        boolean running=true,warning,billing=true;
-        int changes,switches,ends;
+        boolean running=true,warning,allowGames=true;
+        int switches,ends,networkChecks;
+        boolean detectNetwork;
+        NetworkRecovery.Status network=NetworkRecovery.Status.NORMAL;
+        java.util.List<GameCatalog.Game> games = java.util.Collections.emptyList();
+        GameCatalog.Game foreground;
         final long started=SystemClock.elapsedRealtime();
         @Override public FloatingOverlayManager.State state() {
-            return new FloatingOverlayManager.State(running,started,"印度尼西亚","不死鸟护航 · 已切备选中转",warning,billing);
+            return new FloatingOverlayManager.State(running,started,"印度尼西亚","不死鸟护航 · 已切备选中转",warning,network);
         }
-        @Override public void billing(boolean enabled) { billing=enabled; changes++; }
+        @Override public boolean networkCheckAvailable() { return detectNetwork; }
+        @Override public void checkNetwork() { networkChecks++; }
         @Override public void switchNode() { switches++; }
         @Override public void endGame() { ends++; running=false; }
+        @Override public java.util.List<GameCatalog.Game> switchableGames() { return games; }
+        @Override public boolean canSwitchGames() { return allowGames && !games.isEmpty(); }
+        @Override public GameCatalog.Game foregroundGame() { return foreground; }
+        @Override public boolean switchGame(GameCatalog.Game game) { foreground = game; return true; }
     }
     private FrameLayout root(FloatingOverlayManager manager) {
         FrameLayout root=ReflectionHelpers.getField(manager,"root");
@@ -99,19 +107,119 @@ public final class FloatingOverlayTest {
         }
     }
 
-    @Test public void billingSwitchCallsLiveControlWithoutRecreatingWindowAndPersistsDefault() {
-        assertTrue(StartupSettings.googleBilling(context));
+    @Test public void repairUsesOrangeAndShowsOnlyTheConfirmedNetworkMode() {
+        Controls controls=new Controls();
+        controls.detectNetwork=true;
+        controls.network=new NetworkRecovery.Status(NetworkRecovery.Stage.RECOVERING,0);
+        try (FloatingOverlayManager manager=new FloatingOverlayManager(context,controls)) {
+            manager.start();
+            FrameLayout view=root(manager);
+            view.findViewWithTag("overlay_bubble").performClick();
+            TextView message=view.findViewWithTag("overlay_connection");
+            TextView mode=view.findViewWithTag("overlay_network_mode");
+            assertEquals("线路异常 · 正在恢复",message.getText().toString());
+            assertEquals(ThemePalette.WARNING,message.getCurrentTextColor());
+            assertEquals("暂无可用通道",mode.getText().toString());
+            TextView currentNetwork=view.findViewWithTag("overlay_detect_network");
+            assertEquals("当前网络",currentNetwork.getText().toString());
+            currentNetwork.performClick();
+            assertEquals(1,controls.networkChecks);
+
+            controls.network=new NetworkRecovery.Status(NetworkRecovery.Stage.VERIFY_CELL,NetworkRecovery.CELL);
+            refresh(manager);
+            assertEquals("已切至移动数据 · 正在验证",message.getText().toString());
+            assertEquals("单通道 · 移动数据",mode.getText().toString());
+            controls.network=new NetworkRecovery.Status(NetworkRecovery.Stage.NORMAL,NetworkRecovery.BOTH);
+            refresh(manager);
+            assertEquals("不死鸟护航 · 已切备选中转",message.getText().toString());
+            assertEquals(ThemePalette.current().accent,message.getCurrentTextColor());
+            assertEquals("双通道 · Wi-Fi + 移动数据",mode.getText().toString());
+
+            WindowManager.LayoutParams frame=ReflectionHelpers.getField(manager,"params");
+            view.measure(View.MeasureSpec.makeMeasureSpec(frame.width,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(frame.height,View.MeasureSpec.EXACTLY));
+            view.layout(0,0,frame.width,frame.height);
+            View channelDot=view.findViewWithTag("overlay_channel_dot");
+            View networkDot=view.findViewWithTag("overlay_network_dot");
+            assertTrue(channelDot.getWidth()>0);
+            int[] upper=new int[2], lower=new int[2];
+            channelDot.getLocationInWindow(upper);
+            networkDot.getLocationInWindow(lower);
+            assertEquals(upper[0],lower[0]);
+            assertTrue(lower[1]>upper[1]);
+        }
+    }
+
+    @Test public void gameSwitcherOnlyAppearsForMultipleGamesAndKeepsTheOverlay() {
+        Controls controls = new Controls();
+        try (FloatingOverlayManager manager = new FloatingOverlayManager(context, controls)) {
+            manager.start();
+            assertNull(root(manager).findViewWithTag("overlay_switch_game"));
+        }
+        GameCatalog.Game primary = GameCatalog.ALL[0];
+        GameCatalog.Game boom = GameCatalog.find("boombeach");
+        var installed = new android.content.pm.PackageInfo();
+        installed.packageName = boom.packageName;
+        installed.applicationInfo = new android.content.pm.ApplicationInfo();
+        installed.applicationInfo.packageName = boom.packageName;
+        installed.applicationInfo.enabled = true;
+        shadowOf(context.getPackageManager()).installPackage(installed);
+        controls.games = java.util.List.of(primary, boom);
+        controls.foreground = primary;
+        try (FloatingOverlayManager manager = new FloatingOverlayManager(context, controls)) {
+            manager.start();
+            FrameLayout view = root(manager);
+            view.findViewWithTag("overlay_bubble").performClick();
+            View statusTab = view.findViewWithTag("overlay_status_tab");
+            View gamesTab = view.findViewWithTag("overlay_switch_game");
+            View statusPage = view.findViewWithTag("overlay_status_page");
+            View gamesPage = view.findViewWithTag("overlay_game_choices");
+            assertTrue(statusTab.isSelected());
+            gamesTab.performClick();
+            assertTrue(gamesTab.isSelected());
+            assertEquals(View.GONE, statusPage.getVisibility());
+            assertEquals(View.VISIBLE, gamesPage.getVisibility());
+            FrameLayout icon = view.findViewWithTag("overlay_game_" + boom.id);
+            assertTrue(icon.getChildAt(0) instanceof GameIconView);
+            assertEquals(boom.name, icon.getContentDescription());
+            assertTrue(view.findViewWithTag("overlay_game_" + primary.id).isSelected());
+
+            statusTab.performClick();
+            assertEquals(View.VISIBLE, statusPage.getVisibility());
+            assertEquals(View.GONE, gamesPage.getVisibility());
+            gamesTab.performClick();
+            controls.warning = true;
+            refresh(manager);
+            assertTrue(statusTab.isSelected());
+            assertEquals(View.VISIBLE, view.findViewWithTag("overlay_warning").getVisibility());
+            controls.warning = false;
+            refresh(manager);
+
+            gamesTab.performClick();
+            controls.allowGames = false;
+            refresh(manager);
+            assertEquals(View.GONE, view.findViewWithTag("overlay_game_tabs").getVisibility());
+            assertEquals(View.VISIBLE, statusPage.getVisibility());
+            controls.allowGames = true;
+            refresh(manager);
+            gamesTab.performClick();
+            view.findViewWithTag("overlay_game_" + boom.id).performClick();
+            assertSame(boom, controls.foreground);
+            assertTrue(controls.running);
+            assertEquals(0, controls.ends);
+            assertSame(view, root(manager));
+        }
+    }
+
+    @Test public void overlayRendersWithoutTheStartupBillingControl() {
         Controls controls=new Controls();
         try (FloatingOverlayManager manager=new FloatingOverlayManager(context,controls)) {
             manager.start(); FrameLayout view=root(manager);
             view.findViewWithTag("overlay_bubble").performClick();
-            Switch toggle=view.findViewWithTag("overlay_billing");
-            assertTrue(toggle.isChecked()); toggle.setChecked(false);
-            assertFalse(controls.billing); assertEquals(1,controls.changes);
-            refresh(manager); assertSame(view,root(manager)); assertEquals(1,controls.changes);
-            TunnelService.setGoogleBillingEnabled(context,false);
-            assertFalse(StartupSettings.googleBilling(context));
-            TunnelService.setGoogleBillingEnabled(context,true); assertTrue(StartupSettings.googleBilling(context));
+            assertNull(view.findViewWithTag("overlay_billing"));
+            assertNotNull(view.findViewWithTag("overlay_start_game"));
+            refresh(manager);
+            assertSame(view,root(manager));
         }
     }
     @Test public void maintenanceOpensOnceSnoozesThenReappearsAndSwitchHasExplicitAction() {

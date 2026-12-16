@@ -166,7 +166,7 @@ public final class ScStoreActivity extends Activity {
                 profileConfigured = true;
             } catch (RuntimeException | LinkageError error) {
                 manualReset.setVisibility(View.GONE);
-                showState("无法初始化商店网页，请检查系统 WebView。", false);
+                showState("无法初始化" + (destination.usesSupercellLogin() ? "商店网页" : "网页") + "，请检查系统 WebView。", false);
                 return;
             }
         }
@@ -181,6 +181,7 @@ public final class ScStoreActivity extends Activity {
         destination=ScStorePage.Destination.fromKey(intent.getStringExtra(ScStorePage.DESTINATION_EXTRA));
         if(storeTitle instanceof TextView title)title.setText(destination.title);
         domain.setText(destination.host);
+        updateResetButton();
         loadRequested = true;
         startWatching();
     }
@@ -407,12 +408,12 @@ public final class ScStoreActivity extends Activity {
         requestConnection();
     }
 
-    @SuppressLint("SetJavaScriptEnabled") // Only the official HTTPS store and its sign-in pages can contain a top frame.
+    @SuppressLint("SetJavaScriptEnabled") // Top-level navigation is restricted to each destination's HTTPS allowlist.
     private void loadStore() {
         loadRequested = false;
         try {
             WebView.setWebContentsDebuggingEnabled(false);
-            // All three entry points use this process and the same sc_store WebView profile.
+            // Each site keeps origin-scoped cookies in the tools WebView profile.
             CookieManager.getInstance().setAcceptCookie(true);
             ServiceWorkerController.getInstance().getServiceWorkerWebSettings().setBlockNetworkLoads(false);
             browser = new WebView(this);
@@ -424,6 +425,9 @@ public final class ScStoreActivity extends Activity {
             settings.setAllowFileAccess(false);
             settings.setAllowContentAccess(false);
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+            if (destination == ScStorePage.Destination.IP_PURITY) {
+                settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+            }
             browser.setWebViewClient(new StoreClient());
             content.addView(browser, 0, new FrameLayout.LayoutParams(-1, -1));
             awaitingFirstPaint=true;
@@ -432,7 +436,7 @@ public final class ScStoreActivity extends Activity {
             browser.loadUrl(destination.home);
         } catch (RuntimeException | LinkageError error) {
             pauseBrowser();
-            showState("无法打开商店，请检查系统 WebView 后重试。", true);
+            showState("无法打开" + destination.pageKind() + "，请检查系统 WebView 后重试。", true);
         }
     }
 
@@ -445,7 +449,7 @@ public final class ScStoreActivity extends Activity {
     }
 
     private void revealFirstPage(WebView view,String url){
-        if(!awaitingFirstPaint||view!=browser||!ready||clearing||!ScStorePage.isAllowed(url)||!url.equals(pageUrl))return;
+        if(!awaitingFirstPaint||view!=browser||!ready||clearing||!ScStorePage.isAllowed(url, destination)||!url.equals(pageUrl))return;
         int generation=pageGeneration;
         // Page completion alone does not mean Chromium has a frame ready to draw.
         view.postVisualStateCallback(generation,new WebView.VisualStateCallback(){
@@ -462,8 +466,8 @@ public final class ScStoreActivity extends Activity {
             if (!ready || clearing || view != browser) return true;
             if (!request.isForMainFrame()) return false;
             String url = request.getUrl().toString();
-            if (!ScStorePage.isAllowed(url)) {
-                Toast.makeText(ScStoreActivity.this, "此链接暂不支持在商店内打开", Toast.LENGTH_SHORT).show();
+            if (!ScStorePage.isAllowed(url, destination)) {
+                Toast.makeText(ScStoreActivity.this, "此链接暂不支持在" + destination.pageKind() + "内打开", Toast.LENGTH_SHORT).show();
                 return true;
             }
             noteLogin(url);
@@ -472,9 +476,9 @@ public final class ScStoreActivity extends Activity {
 
         @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
             if (view != browser) return;
-            if (!ready || clearing || !ScStorePage.isAllowed(url)) {
+            if (!ready || clearing || !ScStorePage.isAllowed(url, destination)) {
                 view.stopLoading();
-                showPageFailure(view, "无法在商店内加载此页面。");
+                showPageFailure(view, "无法在" + destination.pageKind() + "内加载此页面。");
                 return;
             }
             noteLogin(url);
@@ -501,7 +505,8 @@ public final class ScStoreActivity extends Activity {
                                                    WebResourceResponse response) {
             String url = request.getUrl().toString();
             if (request.isForMainFrame() && response.getStatusCode() == 403 && view == browser
-                    && loginVisited && ScStorePage.isStore(url,destination) && !ScStorePage.startsLogin(url)) {
+                    && destination.usesSupercellLogin() && loginVisited
+                    && ScStorePage.isStore(url,destination) && !ScStorePage.startsLogin(url)) {
                 pageHttp403 = url;
                 schedulePageInspection(view, url, 650);
             }
@@ -510,7 +515,7 @@ public final class ScStoreActivity extends Activity {
         @Override public void onReceivedError(WebView view, WebResourceRequest request,
                                                 android.webkit.WebResourceError error) {
             if (request.isForMainFrame() && view == browser && ready && !clearing) {
-                showPageFailure(view, "商店加载失败，请稍后重试。");
+                showPageFailure(view, destination.pageKind() + "加载失败，请稍后重试。");
             }
         }
 
@@ -522,7 +527,7 @@ public final class ScStoreActivity extends Activity {
                 ServiceWorkerController.getInstance().getServiceWorkerWebSettings().setBlockNetworkLoads(true);
                 content.removeView(view);
                 view.destroy();
-                showState("商店页面已关闭，请重试。", true);
+                showState((destination.usesSupercellLogin() ? "商店页面" : "网页") + "已关闭，请重试。", true);
             }
             return true;
         }
@@ -537,6 +542,7 @@ public final class ScStoreActivity extends Activity {
     }
 
     private void noteLogin(String url) {
+        if (!destination.usesSupercellLogin()) return;
         if (ScStorePage.startsLogin(url) && resetOffered) {
             resetOffered = false;
             updateResetButton();
@@ -549,7 +555,7 @@ public final class ScStoreActivity extends Activity {
     }
 
     private boolean eligibleForReset(WebView view, String url) {
-        return ready && !clearing && loginVisited && !resetOffered && resetDialog == null
+        return destination.usesSupercellLogin() && ready && !clearing && loginVisited && !resetOffered && resetDialog == null
                 && view == browser && url.equals(pageUrl) && ScStorePage.isStore(url,destination)
                 && !ScStorePage.startsLogin(url);
     }
@@ -570,7 +576,8 @@ public final class ScStoreActivity extends Activity {
     }
 
     private void updateResetButton() {
-        int visibility = resetOffered && resetDialog == null && !clearing ? View.VISIBLE : View.GONE;
+        int visibility = destination.usesSupercellLogin() && resetOffered && resetDialog == null && !clearing
+                ? View.VISIBLE : View.GONE;
         if (manualReset.getVisibility() != visibility) {
             manualReset.setVisibility(visibility);
             if (fullscreen) root.requestApplyInsets();
@@ -582,7 +589,7 @@ public final class ScStoreActivity extends Activity {
     }
 
     private void showResetDialog(boolean mainlandRestriction) {
-        if (clearing || resetDialog != null || isFinishing() || isDestroyed()) return;
+        if (!destination.usesSupercellLogin() || clearing || resetDialog != null || isFinishing() || isDestroyed()) return;
         ScStoreDialog dialog = new ScStoreDialog(this);
         resetDialog = dialog;
         updateResetButton();

@@ -30,7 +30,7 @@ public final class TunnelConfigTest {
         KcpTunnel.Phoenix phoenix=new KcpTunnel.Phoenix(List.of(old));
         assertEquals(old,phoenix.begin(0,100));
         phoenix.update(List.of());
-        assertTrue(phoenix.description(new long[]{0,-1}).contains("稳定"));
+        assertTrue(phoenix.description(0,new long[]{0,-1},2100,false).contains("稳定"));
         assertNull(phoenix.advance(0,2200,new long[]{2000,-1}));
         assertNull(phoenix.begin(0,2300));
         phoenix.update(List.of(next));
@@ -113,7 +113,7 @@ public final class TunnelConfigTest {
         assertFalse(state.timedOut(0,9099,-1)); assertTrue(state.timedOut(0,9100,-1));
         assertEquals(backup,state.advance(0,9100,new long[]{-1,-1})); state.begin(0,9100);
         assertTrue(state.observe(0,0));
-        assertEquals("加速稳定 · 中转护航",state.description(new long[]{0,-1}));
+        assertEquals("加速稳定 · 中转护航",state.description(0,new long[]{0,-1},9100,false));
         assertFalse(state.timedOut(0,14600,5499)); assertTrue(state.timedOut(0,14600,5500));
     }
 
@@ -138,11 +138,11 @@ public final class TunnelConfigTest {
                 backup=entry("backup.example.com","relay"),direct=entry("direct.example.com","direct");
         KcpTunnel.Phoenix state=established(List.of(primary,backup,direct));
         state.begin(0,0); state.begin(1,0);
-        assertEquals("加速稳定 · 中转护航 · 双通道",state.description(new long[]{0,0}));
+        assertEquals("加速稳定 · 中转护航 · 双通道",state.description(0,new long[]{0,0},100,false));
         assertTrue(state.timedOut(0,5500,5500));
         assertEquals(backup,state.advance(0,5500,new long[]{5500,5500})); state.begin(0,5500);
         assertEquals(direct,state.advance(1,5500,new long[]{-1,5500})); state.begin(1,5500);
-        assertEquals("不死鸟护航 · 已直连落地",state.description(new long[]{-1,0}));
+        assertEquals("不死鸟护航 · 已直连落地",state.description(1,new long[]{-1,0},5500,false));
         assertFalse(state.timedOut(0,10999,-1));
         assertTrue(state.timedOut(0,11000,-1));
         assertEquals(direct,state.advance(0,11000,new long[]{-1,10}));
@@ -158,7 +158,7 @@ public final class TunnelConfigTest {
         state.update(List.of(primary,direct));
         assertEquals(backup,state.slots[0].endpoint);
         assertFalse(state.timedOut(0,32000,20));
-        assertEquals("加速稳定 · 中转护航",state.description(new long[]{20,-1}));
+        assertEquals("加速稳定 · 中转护航",state.description(0,new long[]{20,-1},32000,false));
         assertTrue(state.timedOut(0,34000,5500));
         assertEquals(primary,state.advance(0,34000,new long[]{1800,-1}));
     }
@@ -183,6 +183,7 @@ public final class TunnelConfigTest {
         GameCatalog.Game game=GameCatalog.ALL[0];
         ReflectionHelpers.setField(service,"generation",9091L);
         ReflectionHelpers.setField(service,"game",game);
+        ReflectionHelpers.setField(service,"games",new GameSelection(game,List.of(GameCatalog.find("boombeach"))));
         ReflectionHelpers.setField(service,"started",true);
         ReflectionHelpers.setStaticField(TunnelService.class,"snapshot",
                 new TunnelService.Snapshot(TunnelService.Phase.CONNECTED,"加速稳定",game.id,9091L));
@@ -203,6 +204,7 @@ public final class TunnelConfigTest {
             }
             assertNotNull(next);
             assertEquals(game.id,next.getStringExtra("game_id"));
+            assertArrayEquals(new String[]{"boombeach"},next.getStringArrayExtra("secondary_game_ids"));
             assertTrue(next.getBooleanExtra("switch_landing",false));
             assertNotEquals(9091L,next.getLongExtra("generation",9091L));
             assertEquals(TunnelService.Phase.CONNECTING,TunnelService.status().phase);
@@ -273,7 +275,7 @@ public final class TunnelConfigTest {
         assertTrue(state.probesDue(0,12099,new long[]{0,-1}).isEmpty());
         assertEquals(List.of(primary,backup1,backup2),state.probesDue(0,12100,new long[]{0,-1}));
         state.returned(0,backup2,15120);
-        assertEquals("加速稳定 · 中转护航",state.description(new long[]{0,-1}));
+        assertEquals("加速稳定 · 中转护航",state.description(0,new long[]{0,-1},15120,false));
         for (long now:new long[]{30120,60120,90120}) {
             assertTrue(state.probesDue(0,now,new long[]{0,-1}).isEmpty());
             assertEquals(backup2,state.slots[0].endpoint);
@@ -328,6 +330,7 @@ public final class TunnelConfigTest {
     @Test public void everyGameCapturesOnlyThatGameAndTheDiagnosticClient() throws Exception {
         VpnService service = Robolectric.buildService(VpnService.class).create().get();
         for (GameCatalog.Game game : GameCatalog.ALL) {
+            if (!game.canRequestLease()) continue;
             PackageInfo installed = new PackageInfo();
             installed.packageName = game.packageName;
             installed.applicationInfo = new ApplicationInfo();
@@ -355,6 +358,28 @@ public final class TunnelConfigTest {
             assertEquals(1100, route.mtu);
             assertEquals(Integer.valueOf(1100), ReflectionHelpers.<Integer>getField(config, "mtu"));
         }
+    }
+
+    @Test public void multiGameVpnIncludesOnlyTheChosenPackagesAndRequiresThemToStayInstalled() throws Exception {
+        VpnService service = Robolectric.buildService(VpnService.class).create().get();
+        GameCatalog.Game primary = GameCatalog.ALL[0];
+        GameCatalog.Game boom = GameCatalog.find("boombeach");
+        for (GameCatalog.Game game : List.of(primary, boom, GameCatalog.ALL[1])) {
+            PackageInfo installed = new PackageInfo();
+            installed.packageName = game.packageName;
+            installed.applicationInfo = new ApplicationInfo();
+            installed.applicationInfo.packageName = game.packageName;
+            installed.applicationInfo.enabled = true;
+            shadowOf(service.getPackageManager()).installPackage(installed);
+        }
+        GameSelection selection = GameSelection.fromIds(primary, new String[]{"boombeach","coc","boombeach","unknown"});
+        DeviceClient.Route route = new DeviceClient.Route(lease(primary), primary);
+        Object config = ReflectionHelpers.getField(TunnelConfig.build(service, route, selection), "mConfig");
+        assertEquals(List.of(primary.packageName, service.getPackageName(), boom.packageName),
+                ReflectionHelpers.getField(config, "allowedApplications"));
+        assertThrows(IllegalArgumentException.class, () -> new GameSelection(boom, List.of(primary)));
+        shadowOf(service.getPackageManager()).removePackage(boom.packageName);
+        assertThrows(IllegalStateException.class, () -> TunnelConfig.build(service, route, selection));
     }
 
     @Test public void googleAppsAreOptionalAndOnlyInstalledEnabledPackagesJoinVpn() throws Exception {

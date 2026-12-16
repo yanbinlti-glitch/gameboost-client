@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLongArray;
 
 /** Keeps the VPN interface and one lease stable while the physical paths change. */
 final class KcpTunnel implements AutoCloseable {
@@ -38,7 +38,12 @@ final class KcpTunnel implements AutoCloseable {
     private final Client client;
     private final TunnelTasks tasks;
     private final Object pathChanges = new Object();
-    private final AtomicInteger degradedPaths = new AtomicInteger();
+    private final AtomicLongArray degradedSince = new AtomicLongArray(2);
+    private final NetworkRecovery networkRecovery = new NetworkRecovery();
+    private final Network[] observedNetworks = new Network[2];
+    private final long[] observedSince = new long[2];
+    private int initialPreferred, initialRetrySlot = -1;
+    private long initialRetryAt;
     private final ProbeRound[] probeRounds = new ProbeRound[2];
     private final Path[] path = {new Path(), new Path()};
     private Network[] advertised = {};
@@ -74,7 +79,7 @@ final class KcpTunnel implements AutoCloseable {
         void report(DeviceClient.Route route,DeviceClient.Endpoint endpoint,String address,Network network,boolean ok,long rtt);
     }
 
-    KcpTunnel(VpnService service, DeviceClient.Route route, GameCatalog.Game game,
+    KcpTunnel(VpnService service, DeviceClient.Route route, GameSelection games,
               ConnectivityManager.NetworkCallback warmedCellular,
               TunnelTasks tasks,IngressObserver ingressObserver) throws Exception {
         this.service = service;
@@ -85,7 +90,7 @@ final class KcpTunnel implements AutoCloseable {
         phoenix.relayConfigured=route.relayConfigured;
         phoenix.directEndpoint=route.directEndpoint;
         connectivity = service.getSystemService(ConnectivityManager.class);
-        tun = TunnelConfig.build(service, route, game).establish();
+        tun = TunnelConfig.build(service, route, games).establish();
         if (tun == null) throw new IOException("VPN 授权不可用");
         try {
             client = Mobilev2.newClient(tun.getFd(), route.kcpLease, route.kcpKey, route.ipv4(), route.mtu,
@@ -94,6 +99,7 @@ final class KcpTunnel implements AutoCloseable {
             tun.close();
             throw new IOException("无法启动 Duola 内核", error);
         }
+        client.setGoogleBillingEnabled(StartupSettings.googleBilling(service));
         cellularRequest = warmedCellular;
         try {
             connectivity.registerNetworkCallback(new NetworkRequest.Builder()
@@ -108,10 +114,24 @@ final class KcpTunnel implements AutoCloseable {
     }
 
     private void onKernelEvent(String kind, long slot, String reason, long atUnixMillis) {
-        if ("PathDegraded".equals(kind) && slot>=0 && slot<path.length) {
-            int mask=1<<(int)slot;
-            degradedPaths.getAndUpdate(value -> value|mask);
+        if ("PathDegraded".equals(kind) && slot>=0 && slot<path.length
+                && (reason == null || !reason.startsWith("candidate "))) {
+            degradedSince.set((int)slot, Math.max(1, SystemClock.elapsedRealtime()));
         }
+    }
+
+    private int degradedMask(long now, long[] idle) {
+        int result = 0;
+        for (int slot = 0; slot < idle.length; slot++) {
+            long since = degradedSince.get(slot);
+            if (since == 0) continue;
+            if (idle[slot] >= 0 && now - idle[slot] > since) {
+                // An authenticated reply newer than the event is evidence this
+                // disturbance ended. Do not clear a concurrent newer event.
+                if (!degradedSince.compareAndSet(slot, since, 0)) result |= 1 << slot;
+            } else result |= 1 << slot;
+        }
+        return result;
     }
 
     boolean ready() { return client.ready(); }
@@ -120,7 +140,68 @@ final class KcpTunnel implements AutoCloseable {
     long downloadBytes() { return client.downloadBytes(); }
 
     /** Start the loading grace once, after the first warmup gate has passed. */
-    synchronized void markConnected(long now) { if (!closed) phoenix.connected(now); }
+    synchronized void markConnected(long now) {
+        if (!closed) {
+            initialPreferred = 0;
+            initialRetrySlot = -1;
+            phoenix.connected(now);
+        }
+    }
+
+    synchronized void checkNetwork(long now) {
+        if (!closed) networkRecovery.checkNow(now);
+    }
+
+    synchronized boolean retryInitialPath() {
+        if (closed) return false;
+        int slot = (int)client.activeSlot();
+        Network previous = slot >= 0 ? path[slot].installed : NetworkPaths.underlying(service);
+        Network retry = NetworkPaths.alternative(service, previous);
+        if (retry == null) return false;
+        initialPreferred = NetworkPaths.type(connectivity, retry);
+        if (initialPreferred == 0) return false;
+        initialRetrySlot = initialPreferred == NetworkRecovery.CELL ? 1 : 0;
+        initialRetryAt = SystemClock.elapsedRealtime();
+        path[initialRetrySlot].retryAt = 0;
+        return true;
+    }
+
+    synchronized boolean initialPathReady() {
+        int slot = (int)client.activeSlot();
+        return slot >= 0 && path[slot].connectedAt >= initialRetryAt
+                && NetworkPaths.type(connectivity, path[slot].installed) == initialPreferred && client.pathReady(slot);
+    }
+
+    synchronized NetworkRecovery.Status networkStatus(long now) {
+        if (closed) return NetworkRecovery.Status.NORMAL;
+        Network wifi = NetworkPaths.underlying(service, NetworkCapabilities.TRANSPORT_WIFI);
+        Network cell = NetworkPaths.underlying(service, NetworkCapabilities.TRANSPORT_CELLULAR);
+        Network preferred = NetworkPaths.underlying(service);
+        int physical = NetworkPaths.type(connectivity, wifi) | NetworkPaths.type(connectivity, cell)
+                | NetworkPaths.type(connectivity, preferred);
+        int healthy = 0, unhealthy = 0, active = 0;
+        int activeSlot = (int)client.activeSlot();
+        long[] age = {client.pathIdleMillis(0), client.pathIdleMillis(1)};
+        int degraded = degradedMask(now, age);
+        for (int slot = 0; slot < path.length; slot++) {
+            Path sample = path[slot];
+            Network expected = slot == 0 ? (wifi != null ? wifi
+                    : NetworkPaths.type(connectivity, preferred) == NetworkRecovery.OTHER ? preferred : null) : cell;
+            if (!Objects.equals(expected, observedNetworks[slot])) {
+                observedNetworks[slot] = expected;
+                observedSince[slot] = now;
+            }
+            int link = isAvailable(sample.installed) ? NetworkPaths.type(connectivity, sample.installed) : 0;
+            if (slot == activeSlot) active = link;
+            long idle = age[slot];
+            boolean stale = idle >= Phoenix.ESCAPE_MS || idle >= 1000 && (degraded & (1 << slot)) != 0;
+            if (link != 0 && client.pathReady(slot) && idle >= 0 && !stale) healthy |= link;
+            else if (link != 0 && stale) unhealthy |= link;
+            if (expected != null && now - observedSince[slot] >= Phoenix.FIRST_HANDSHAKE_MS)
+                unhealthy |= NetworkPaths.type(connectivity, expected) & ~healthy;
+        }
+        return networkRecovery.update(now, StartupSettings.dualNetwork(service), physical, healthy, unhealthy, active);
+    }
 
     synchronized void refreshGoogleBilling() {
         if (!closed) client.setGoogleBillingEnabled(StartupSettings.googleBilling(service));
@@ -146,7 +227,10 @@ final class KcpTunnel implements AutoCloseable {
     boolean maintenanceWarning() { return route.maintenanceWarning; }
     String maintenanceMessage() { return route.maintenanceMessage; }
     synchronized String connectionDescription() {
-        return phoenix.description(new long[]{client.pathIdleMillis(0),client.pathIdleMillis(1)});
+        int active=(int)client.activeSlot();
+        if (active < 0 || active >= path.length || !client.pathReady(active)) active=-1;
+        return phoenix.description(active,new long[]{client.pathIdleMillis(0),client.pathIdleMillis(1)},
+                SystemClock.elapsedRealtime(),active>=0 && probeRounds[active]!=null);
     }
 
     /** Pure per-slot policy. Socket replacement never owns the TUN or the shared Go client. */
@@ -296,23 +380,30 @@ final class KcpTunnel implements AutoCloseable {
             current.authenticated=true;
             current.probeInterval=FAILBACK_MS;
         }
-        String description(long[] idle) {
-            int healthy=0; boolean direct=false, degraded=false, relay=false;
-            for (int slot=0;slot<2;slot++) if (observe(slot,idle[slot])) {
+        String description(int active,long[] idle,long now,boolean probing) {
+            int healthy=0;
+            boolean activeHealthy=false;
+            for (int slot=0;slot<slots.length;slot++) {
+                if (!observe(slot,idle[slot]) || slots[slot].endpoint==null) continue;
                 healthy++;
-                DeviceClient.Endpoint endpoint=slots[slot].endpoint;
-                if (endpoint!=null) {
-                    if (isDirect(slot)) {
-                        direct |= hasRelay();
-                        degraded |= slots[slot].everRelayed && (relayConfigured || hasRelay());
-                    } else relay=true;
-                }
+                if (slot==active) activeHealthy=true;
             }
-            if (healthy==0) return everReady?"不死鸟护航 · 正在切换入口":"正在验证候选入口";
-            if (degraded) return "不死鸟护航 · 已直连落地";
-            if (direct) return "加速稳定 · 通道优化中";
-            if (relay) return healthy==2?"加速稳定 · 中转护航 · 双通道":"加速稳定 · 中转护航";
-            return healthy==2?"加速稳定 · 双通道护航":"加速稳定 · 单通道";
+            if (!activeHealthy) return everReady?"不死鸟护航 · 正在切换入口":"正在验证候选入口";
+            if (!isDirect(active)) return healthy==2?"加速稳定 · 中转护航 · 双通道":"加速稳定 · 中转护航";
+
+            boolean relayAvailable=hasRelay();
+            if (slots[active].everRelayed && (relayConfigured || relayAvailable))
+                return "不死鸟护航 · 已直连落地";
+            if (relayAvailable) {
+                if (probing || connectedAt<0 || now-connectedAt<FIRST_FAILBACK_MS)
+                    return "加速稳定 · 通道优化中";
+                return "加速稳定 · 直连落地 · 等待回巢";
+            }
+            return healthy==2?"加速稳定 · 直连落地 · 双通道":"加速稳定 · 直连落地 · 单通道";
+        }
+
+        static boolean discoveryExpired(long elapsed, boolean committing) {
+            return !committing && elapsed>=FIRST_HANDSHAKE_MS;
         }
     }
 
@@ -320,7 +411,25 @@ final class KcpTunnel implements AutoCloseable {
         Network wifi = NetworkPaths.underlying(service, NetworkCapabilities.TRANSPORT_WIFI);
         Network cell = NetworkPaths.underlying(service, NetworkCapabilities.TRANSPORT_CELLULAR);
         boolean dual = StartupSettings.dualNetwork(service);
-        updateCellularRequest(dual && (wifi != null || cellularRequest != null));
+        int forced = initialPreferred != 0 ? initialPreferred : networkRecovery.preferred();
+        updateCellularRequest((dual && (wifi != null || cellularRequest != null))
+                || forced == NetworkRecovery.CELL || (forced == NetworkRecovery.WIFI
+                && client.activeSlot() == 1 && isAvailable(path[1].installed)));
+        if (forced != 0) {
+            Network target = switch (forced) {
+                case NetworkRecovery.WIFI -> wifi;
+                case NetworkRecovery.CELL -> cell;
+                default -> NetworkPaths.underlying(service);
+            };
+            if (target != null) {
+                int desired = forced == NetworkRecovery.CELL ? 1 : 0;
+                if (slot == desired) return target;
+                // Do not remove the old active path until the target has authenticated and taken over.
+                if (client.activeSlot() == slot && isAvailable(path[slot].installed))
+                    return path[slot].installed;
+                return null;
+            }
+        }
         if (dual && wifi != null && cell != null) {
             singleNetwork = null;
             return slot == 0 ? wifi : cell;
@@ -447,31 +556,38 @@ final class KcpTunnel implements AutoCloseable {
             if (closed) return 0;
             long now=SystemClock.elapsedRealtime();
             long[] idle={client.pathIdleMillis(0),client.pathIdleMillis(1)};
-            List<DeviceClient.Endpoint> due=phoenix.probesDue(slot,now,idle);
             ProbeRound round=probeRounds[slot];
             Path current=path[slot];
             if (round!=null) {
-                if (round.committing!=0 && !route.endpoints.contains(round.candidates.get(round.committing).endpoint)) {
-                    cancelProbeRound(slot); return RECONCILE_MS;
+                if (round.committing!=0) {
+                    ProbeCandidate committing=round.candidates.get(round.committing);
+                    if (committing==null || !route.endpoints.contains(committing.endpoint)) {
+                        cancelProbeRound(slot); return RECONCILE_MS;
+                    }
                 }
                 if (!phoenix.canFailback(slot,idle) || current.connectedAt!=round.connectedAt
                         || !Objects.equals(current.installed,round.network)
                         || !sameLink(round.link,connectivity.getLinkProperties(round.network))
-                        || now-round.startedAt>=Phoenix.FIRST_HANDSHAKE_MS) {
+                        || Phoenix.discoveryExpired(now-round.startedAt,round.committing!=0)) {
                     cancelProbeRound(slot); return RECONCILE_MS;
                 }
+                // A committed challenge has its own bounded native handshake.
+                // The discovery deadline must not cancel it midway through.
+                if (round.committing!=0) return RECONCILE_MS;
                 long best=0,rtt=Long.MAX_VALUE;
                 for (Map.Entry<Long,ProbeCandidate> entry:round.candidates.entrySet()) {
                     if (!route.endpoints.contains(entry.getValue().endpoint)) { client.cancelRelayProbe(entry.getKey()); continue; }
                     long sample=client.relayProbeRTTMillis(entry.getKey());
                     if (sample>=0 && sample<rtt) { best=entry.getKey(); rtt=sample; }
                 }
-                if (round.committing==0 && best!=0) {
+                if (best!=0) {
                     long selected=best, measured=rtt;
                     round.committing=selected;
                     tasks.execute(() -> commitRelayProbe(slot,round,selected,measured));
                 }
-            } else if (!due.isEmpty() && current.installed!=null) {
+            } else {
+                List<DeviceClient.Endpoint> due=phoenix.probesDue(slot,now,idle);
+                if (due.isEmpty() || current.installed==null) return RECONCILE_MS;
                 ProbeRound next=new ProbeRound(current,now); probeRounds[slot]=next;
                 // Each candidate resolves and starts independently; a dead DNS name
                 // cannot serialize the pool or hold either live-path worker.
@@ -510,7 +626,7 @@ final class KcpTunnel implements AutoCloseable {
                     return;
                 }
                 long now=SystemClock.elapsedRealtime();
-                degradedPaths.getAndUpdate(value -> value&~(1<<slot));
+                degradedSince.set(slot, 0);
                 current.endpoint=candidate.endpoint;
                 current.address=candidate.address;
                 current.connectedAt=now;
@@ -568,10 +684,14 @@ final class KcpTunnel implements AutoCloseable {
                 long now = SystemClock.elapsedRealtime();
                 long[] idle={client.pathIdleMillis(0),client.pathIdleMillis(1)};
                 int activeSlot=(int)client.activeSlot();
-                int degraded=degradedPaths.get();
+                int degraded=degradedMask(now,idle);
                 boolean activeTimedOut=activeSlot>=0 && activeSlot<idle.length
                         && (idle[activeSlot]>=Phoenix.ESCAPE_MS || idle[activeSlot]>=1000 && (degraded&(1<<activeSlot))!=0);
-                promoteExisting=activeSlot!=slot && client.pathReady(slot) && (!client.ready() || activeTimedOut);
+                boolean revalidate = initialRetrySlot == slot && wanted != null;
+                boolean preferThis = networkRecovery.preferred() != 0
+                        && networkRecovery.preferred() == NetworkPaths.type(connectivity, wanted);
+                promoteExisting=activeSlot!=slot && client.pathReady(slot)
+                        && (!client.ready() || activeTimedOut || preferThis);
                 phoenix.observe(0,idle[0]); phoenix.observe(1,idle[1]);
                 if (current.installed != null) {
                     reportReady(slot);
@@ -589,8 +709,9 @@ final class KcpTunnel implements AutoCloseable {
                         }
                         boolean escape=genuineTimeout && (client.activeSlot()==slot || phoenix.hasAlternatives(slot));
                         if (now<current.retryAt) return;
-                        if (client.pathReady(slot) && !escape && !promoteExisting) return;
-                        if (activeSlot!=slot && client.ready() && !activeTimedOut) return;
+                        if (!revalidate && client.pathReady(slot) && !escape && !promoteExisting) return;
+                        if (!revalidate && !promoteExisting && !networkRecovery.testingDual()
+                                && activeSlot!=slot && client.ready() && !activeTimedOut) return;
                         if (!promoteExisting) phoenix.advance(slot,now,idle);
                     } else {
                         removePath(slot);
@@ -633,9 +754,10 @@ final class KcpTunnel implements AutoCloseable {
                     phoenix.slots[slot].remoteAddress=installed.address;
                     installed.connectedAt=SystemClock.elapsedRealtime();
                     installed.handshakeRtt=Math.max(1,installed.connectedAt-started);
+                    if (initialRetrySlot == slot) initialRetrySlot = -1;
                     installed.reportedReady=false;
                     installed.reportedTimeout=false;
-                    degradedPaths.getAndUpdate(value -> value&~(1<<slot));
+                    degradedSince.set(slot, 0);
                     advertise();
                     }
                 }

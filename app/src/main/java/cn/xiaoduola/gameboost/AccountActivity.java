@@ -475,43 +475,42 @@ public final class AccountActivity extends ClientActivity{
     private void startupSettingsPage(){
         mode="startup";page("启动设置");
         LinearLayout group=compactCard();
+        startupToggle(group,"双网加速","加速时自动检测 Wi-Fi 和移动数据。两路都可用时双发，可能增加移动数据用量。",
+                "dual_network_switch",StartupSettings.dualNetwork(this),checked -> StartupSettings.setDualNetwork(this,checked));
+        line(group);
+        startupToggle(group,"自动启动游戏","加速就绪后自动打开当前游戏。关闭后可手动点击「打开游戏」。",
+                "auto_launch_game_switch",StartupSettings.autoLaunchGame(this),checked -> StartupSettings.setAutoLaunchGame(this,checked));
+        line(group);
+        startupToggle(group,getString(R.string.startup_google_billing),getString(R.string.startup_google_billing_hint),
+                "google_billing_switch",StartupSettings.googleBilling(this),checked -> TunnelService.setGoogleBillingEnabled(this,checked));
+        content.addView(group);
+    }
+
+    private void startupToggle(LinearLayout group,String title,String description,String tag,boolean enabled,
+                               java.util.function.Consumer<Boolean> onChange) {
         LinearLayout row=horizontal();
         row.setMinimumHeight(dp(76));
         row.setPadding(0,dp(12),0,dp(12));
+        ThemePalette palette=ThemePalette.current();
         LinearLayout words=column();
         words.setPadding(0,0,dp(12),0);
-        words.addView(label("双网加速",15,ThemePalette.current().text,false));
+        words.addView(label(title,15,palette.text,false));
         gap(words,5);
-        String description="加速时自动检测 Wi-Fi 和移动数据。两路都可用时双发，可能增加移动数据用量。";
-        words.addView(label(description,12,ThemePalette.current().muted,false));
+        words.addView(label(description,12,palette.muted,false));
         row.addView(words,new LinearLayout.LayoutParams(0,-2,1));
+
         Switch toggle=new Switch(this);
-        toggle.setTag("dual_network_switch");
-        toggle.setContentDescription("双网加速，"+description);
-        toggle.setChecked(StartupSettings.dualNetwork(this));
+        toggle.setTag(tag);
+        toggle.setContentDescription(title+"，"+description);
+        toggle.setChecked(enabled);
         int[][] states={{android.R.attr.state_checked},{}};
-        toggle.setThumbTintList(new ColorStateList(states,new int[]{ThemePalette.current().accent,ThemePalette.tonal(ThemePalette.C_FFB8C6D5)}));
+        toggle.setThumbTintList(new ColorStateList(states,new int[]{palette.accent,ThemePalette.tonal(ThemePalette.C_FFB8C6D5)}));
         toggle.setTrackTintList(new ColorStateList(states,new int[]{ThemePalette.tonal(ThemePalette.C_FF386F65),ThemePalette.tonal(ThemePalette.C_FF304A61)}));
-        toggle.setOnCheckedChangeListener((view,checked)->StartupSettings.setDualNetwork(this,checked));
+        toggle.setOnCheckedChangeListener((view,checked) -> onChange.accept(checked));
         row.addView(toggle);
         group.addView(row);
-        line(group);
-        LinearLayout autoRow=horizontal();
-        autoRow.setMinimumHeight(dp(76));autoRow.setPadding(0,dp(12),0,dp(12));
-        LinearLayout autoWords=column();autoWords.setPadding(0,0,dp(12),0);
-        autoWords.addView(label("自动启动游戏",15,ThemePalette.current().text,false));gap(autoWords,5);
-        String autoDescription="加速就绪后自动打开当前游戏。关闭后可手动点击「打开游戏」。";
-        autoWords.addView(label(autoDescription,12,ThemePalette.current().muted,false));
-        autoRow.addView(autoWords,new LinearLayout.LayoutParams(0,-2,1));
-        Switch autoToggle=new Switch(this);autoToggle.setTag("auto_launch_game_switch");
-        autoToggle.setContentDescription("自动启动游戏，"+autoDescription);
-        autoToggle.setChecked(StartupSettings.autoLaunchGame(this));
-        autoToggle.setThumbTintList(new ColorStateList(states,new int[]{ThemePalette.current().accent,ThemePalette.tonal(ThemePalette.C_FFB8C6D5)}));
-        autoToggle.setTrackTintList(new ColorStateList(states,new int[]{ThemePalette.tonal(ThemePalette.C_FF386F65),ThemePalette.tonal(ThemePalette.C_FF304A61)}));
-        autoToggle.setOnCheckedChangeListener((view,checked)->StartupSettings.setAutoLaunchGame(this,checked));
-        autoRow.addView(autoToggle);group.addView(autoRow);
-        content.addView(group);
     }
+
     private void mainPage(String page){startActivity(new Intent(this,MainActivity.class).putExtra("page",page).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP));}
     private void recoveryPage(){
         mode="recovery";page("设备与连接修复");

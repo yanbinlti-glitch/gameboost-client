@@ -44,6 +44,62 @@ public class AccountUiTest{
         try(ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup()){View selector=c.get().getWindow().getDecorView().findViewWithTag("home_route_selector");assertTrue(texts(selector).contains("自定义线路 VIP"));assertEquals("JP",FlagView.country("🇯🇵 自定义线路 VIP"));assertEquals("🇯🇵 自定义线路 VIP",c.get().getSharedPreferences("prototype",0).getString("forwarding_route_name",""));}
     }
 
+    @Test public void philippinesFlagRefreshesForSelectedRouteWithUnchangedName() throws Exception {
+        assertEquals("PH", FlagView.country("菲律宾"));
+        assertEquals("PH", FlagView.country("🇵🇭 自定义线路"));
+        try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).create().start()) {
+            MainActivity activity = controller.get();
+            JSONObject node = new JSONObject().put("id", "landing").put("name", "🇭🇰 自定义线路");
+            AccountClient.select(activity, node);
+            java.lang.reflect.Method update = MainActivity.class.getDeclaredMethod("updateHomeState");
+            update.setAccessible(true);
+            update.invoke(activity);
+            ViewGroup selector = activity.getWindow().getDecorView().findViewWithTag("home_route_selector");
+            FlagView icon = (FlagView) selector.getChildAt(0);
+            assertEquals("线路国旗 HK", icon.getContentDescription());
+
+            try (RouteSheet sheet = new RouteSheet(activity, () -> {})) {
+                sheet.render(new org.json.JSONArray().put(node.put("name", "🇵🇭 自定义线路")));
+            }
+            update.invoke(activity);
+            assertSame(icon, selector.getChildAt(0));
+            assertEquals("线路国旗 PH", icon.getContentDescription());
+            assertTrue(texts(selector).contains("自定义线路"));
+            assertEquals("landing", AccountClient.selected(activity));
+
+            // Verify the native flag is drawn, including on devices without a flag emoji font.
+            icon.layout(0, 0, 36, 36);
+            Bitmap flag = Bitmap.createBitmap(36, 36, Bitmap.Config.ARGB_8888);
+            icon.draw(new Canvas(flag));
+            assertEquals(0xFF0038A8, flag.getPixel(25, 8));
+            assertEquals(0xFFCE1126, flag.getPixel(25, 27));
+            assertEquals(0xFFFFFFFF, flag.getPixel(12, 18));
+        }
+    }
+
+    @Test public void configuredCountryFlagsRenderOfflineForEveryIsoCountry() {
+        FlagView icon = new FlagView(RuntimeEnvironment.getApplication());
+        icon.layout(0, 0, 36, 36);
+        Bitmap unknown = Bitmap.createBitmap(36, 36, Bitmap.Config.ARGB_8888);
+        icon.setRoute("🇿🇿 测试线路");
+        icon.draw(new Canvas(unknown));
+
+        Bitmap rendered = Bitmap.createBitmap(36, 36, Bitmap.Config.ARGB_8888);
+        for (String country : java.util.Locale.getISOCountries()) {
+            String prefix = new String(country.chars().map(letter -> 0x1f1e6 + letter - 'A').toArray(), 0, 2);
+            icon.setRoute(prefix + " 测试线路");
+            assertEquals("线路国旗 " + country, icon.getContentDescription());
+            rendered.eraseColor(android.graphics.Color.TRANSPARENT);
+            icon.draw(new Canvas(rendered));
+            assertFalse(country + " fell back to the globe", rendered.sameAs(unknown));
+        }
+
+        icon.setRoute("普通线路");
+        rendered.eraseColor(android.graphics.Color.TRANSPARENT);
+        icon.draw(new Canvas(rendered));
+        assertTrue(rendered.sameAs(unknown));
+    }
+
     @Test public void loginAndRegisterRenderAtNarrowWidthAndLargeFont()throws Exception{
         for(int width:new int[]{320,393})for(float scale:new float[]{1f,2f}){
             RuntimeEnvironment.setQualifiers("w"+width+"dp-h852dp-mdpi");Configuration config=RuntimeEnvironment.getApplication().getResources().getConfiguration();config.fontScale=scale;RuntimeEnvironment.getApplication().getResources().updateConfiguration(config,null);
@@ -67,9 +123,10 @@ public class AccountUiTest{
             child.onBackPressed();assertTrue(child.isFinishing());assertTrue(texts(decor).contains("账号与安全"));
         }
     }
-    @Test public void startupSettingsPersistsExplicitDualNetworkChoice() throws Exception {
+    @Test public void startupSettingsPersistsExplicitConnectionChoices() throws Exception {
         seedProfile();
         StartupSettings.preferences(RuntimeEnvironment.getApplication()).edit().clear().commit();
+        TunnelService.setGoogleBillingEnabled(RuntimeEnvironment.getApplication(),false);
         Intent intent=new Intent(RuntimeEnvironment.getApplication(),AccountActivity.class).putExtra("page","settings");
         try(ActivityController<AccountActivity> controller=Robolectric.buildActivity(AccountActivity.class,intent).setup()) {
             AccountActivity activity=controller.get();
@@ -85,6 +142,12 @@ public class AccountUiTest{
             Switch auto=decor.findViewWithTag("auto_launch_game_switch");
             assertNotNull(auto); assertTrue(auto.isChecked());
             auto.setChecked(false); assertFalse(StartupSettings.autoLaunchGame(activity));
+            Switch google=decor.findViewWithTag("google_billing_switch");
+            assertNotNull(google);
+            assertFalse(google.isChecked());
+            assertTrue(google.getContentDescription().toString().contains("获取谷歌商店数据"));
+            google.setChecked(true);
+            assertTrue(StartupSettings.googleBilling(activity));
             toggle.setChecked(false);
             assertFalse(StartupSettings.dualNetwork(activity));
             child.onBackPressed();assertTrue(child.isFinishing());decor=activity.getWindow().getDecorView();
@@ -93,6 +156,7 @@ public class AccountUiTest{
             ((View)row.getParent().getParent()).performClick();decor=follow(activity).getWindow().getDecorView();
             assertFalse(((Switch)decor.findViewWithTag("dual_network_switch")).isChecked());
             assertFalse(((Switch)decor.findViewWithTag("auto_launch_game_switch")).isChecked());
+            assertTrue(((Switch)decor.findViewWithTag("google_billing_switch")).isChecked());
         }
     }
     @Test public void kcpLeaseAcceptsOnlyMatchingAddressAndAuthenticatedKey() throws Exception {

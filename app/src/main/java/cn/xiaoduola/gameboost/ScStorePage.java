@@ -2,7 +2,7 @@ package cn.xiaoduola.gameboost;
 
 import java.net.URI;
 
-/** Recognizes only official Supercell destinations and their sign-in pages in the top frame. */
+/** Fixed destinations and HTTPS navigation policy for the tools browser. */
 final class ScStorePage {
     static final String HOME = "https://store.supercell.com/";
     static final String HOST = "store.supercell.com";
@@ -12,10 +12,17 @@ final class ScStorePage {
         POINTS("points", "https://id.supercell.com/zh-CN/clashofclans/?gamecontext=clashofclans",
                 "id.supercell.com", "Supercell ID奖励", "Supercell ID奖励"),
         SUPPORT("support", "https://support.supercell.com/supercell-id/zh_cn/index.html",
-                "support.supercell.com", "Supercell玩家支持中心", "Supercell玩家支持中心");
+                "support.supercell.com", "Supercell玩家支持中心", "Supercell玩家支持中心"),
+        IP_PURITY("ip_purity", "https://ippure.com/", "ippure.com", "IP 纯净度查询", "IP 纯净度查询");
         final String key, home, host, title, name;
         Destination(String key, String home, String host, String title, String name) {
             this.key=key;this.home=home;this.host=host;this.title=title;this.name=name;
+        }
+        boolean usesSupercellLogin() {
+            return this != IP_PURITY;
+        }
+        String pageKind() {
+            return usesSupercellLogin() ? "商店" : "网页";
         }
         static Destination fromKey(String key) { for(Destination value:values())if(value.key.equals(key))return value;return OFFICIAL; }
     }
@@ -52,8 +59,11 @@ final class ScStorePage {
         return "accounts.supercell.com".equals(host) || "id.supercell.com".equals(host);
     }
 
-    static boolean isAllowed(String url) {
-        return isStore(url) || isLoginPage(url) || "support.supercell.com".equals(host(url));
+    static boolean isAllowed(String url, Destination destination) {
+        String host = host(url);
+        if (!destination.usesSupercellLogin()) return destination.host.equals(host);
+        return HOST.equals(host) || "accounts.supercell.com".equals(host)
+                || "id.supercell.com".equals(host) || "support.supercell.com".equals(host);
     }
 
     static boolean startsLogin(String url) {

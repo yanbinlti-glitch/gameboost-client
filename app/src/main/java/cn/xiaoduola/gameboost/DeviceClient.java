@@ -165,6 +165,43 @@ final class DeviceClient {
         @Override public int hashCode() { return 31*host.hashCode()+port; }
     }
 
+    enum RouteLoad {
+        UNKNOWN(0, 0), NORMAL(R.string.route_load_normal, 4),
+        MEDIUM(R.string.route_load_medium, 2), FULL(R.string.route_load_full, 1);
+
+        final int label;
+        final int filledBars;
+
+        RouteLoad(int label, int filledBars) {
+            this.label = label;
+            this.filledBars = filledBars;
+        }
+
+        static RouteLoad of(JSONObject route) {
+            if (route.optBoolean("full")) return FULL;
+            return switch (route.optString("load_status")) {
+                case "normal" -> NORMAL;
+                case "medium" -> MEDIUM;
+                case "full" -> FULL;
+                default -> UNKNOWN;
+            };
+        }
+
+        int color() {
+            boolean dark = ThemePalette.current().dark;
+            return switch (this) {
+                case NORMAL -> dark ? 0xFF4ADE80 : 0xFF087E45;
+                case MEDIUM -> dark ? 0xFFFACC15 : 0xFF906000;
+                case FULL -> dark ? 0xFFF87171 : 0xFFC2324A;
+                case UNKNOWN -> ThemePalette.current().muted;
+            };
+        }
+
+        static void warnFull(android.content.Context context) {
+            android.widget.Toast.makeText(context,R.string.route_full_message,android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
     static final String INGRESS_REPORT="/api/client/ingress-report";
 
     static boolean ingressBlocked(JSONObject route) {
