@@ -12,7 +12,17 @@ import android.widget.ImageView;
 /** Explicit clipping keeps rounded game artwork identical on software and GPU canvases. */
 final class GameIconView extends ImageView {
     private final Path clip=new Path();
-    GameIconView(Context context){super(context);setScaleType(ScaleType.CENTER_CROP);}
+    private final float cornerRadiusDp;
+
+    GameIconView(Context context) {
+        this(context, 12);
+    }
+
+    GameIconView(Context context, float cornerRadiusDp) {
+        super(context);
+        this.cornerRadiusDp = cornerRadiusDp;
+        setScaleType(ScaleType.CENTER_CROP);
+    }
     void setArtwork(int resource){
         int target=Math.max(192,Math.round(64*getResources().getDisplayMetrics().density));
         setImageBitmap(loadArtwork(getResources(),resource,target));
@@ -27,7 +37,7 @@ final class GameIconView extends ImageView {
         return BitmapFactory.decodeResource(resources,resource,options);
     }
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
-        super.onSizeChanged(w,h,oldw,oldh);float radius=12*getResources().getDisplayMetrics().density;
+        super.onSizeChanged(w,h,oldw,oldh);float radius=cornerRadiusDp*getResources().getDisplayMetrics().density;
         clip.reset();clip.addRoundRect(new RectF(0,0,w,h),radius,radius,Path.Direction.CW);
     }
     @Override protected void onDraw(Canvas canvas){int save=canvas.save();canvas.clipPath(clip);super.onDraw(canvas);canvas.restoreToCount(save);}

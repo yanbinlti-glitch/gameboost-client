@@ -503,6 +503,29 @@ public final class ForwardingUiTest {
         }
     }
 
+    @Test public void homeBoomBeachIconHasRoundedCornersWithoutAnAddedBackground() {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("prototype", 0);
+        prefs.edit().putString("game_id", "boombeach").apply();
+        try (var controller = Robolectric.buildActivity(MainActivity.class).setup()) {
+            View root = controller.get().getWindow().getDecorView();
+            var icon = (android.widget.ImageView) root.findViewWithTag("home_game_icon");
+            assertNull(icon.getBackground());
+            assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER, icon.getScaleType());
+            int size = icon.getLayoutParams().width;
+            icon.measure(View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY));
+            icon.layout(0, 0, size, size);
+            Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            icon.draw(new Canvas(bitmap));
+            assertEquals(0, android.graphics.Color.alpha(bitmap.getPixel(0, 0)));
+            assertEquals(0, android.graphics.Color.alpha(bitmap.getPixel(size-1, 0)));
+            assertEquals(0, android.graphics.Color.alpha(bitmap.getPixel(0, size-1)));
+            assertEquals(0, android.graphics.Color.alpha(bitmap.getPixel(size-1, size-1)));
+            assertEquals(255, android.graphics.Color.alpha(bitmap.getPixel(size/2, size/2)));
+            bitmap.recycle();
+        }
+    }
+
     @Test public void renderHomeFromCurrentAndroidViews() throws Exception {
         RuntimeEnvironment.setQualifiers("w393dp-h852dp-mdpi");
         try (ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class).setup()) {

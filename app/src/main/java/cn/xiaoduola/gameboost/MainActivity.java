@@ -350,9 +350,12 @@ public final class MainActivity extends Activity {
         compactHeader(parent,"游戏加速");
         LinearLayout selected=row();selected.setTag("selected_game_card");selected.setPadding(dp(10),0,dp(10),0);selected.setGravity(Gravity.CENTER_VERTICAL);
         int headerColor=ThemePalette.current().surface;selected.setBackground(GlassStyle.gradient(this,25,new int[]{headerColor,headerColor},0,0));GlassStyle.softShadow(selected,ThemePalette.current().dark?2:8);homeGameCard=selected;
-        ImageView gameIcon = new ImageView(this);
+        int gameArtwork = selectedGame().artwork;
+        ImageView gameIcon = gameArtwork == R.drawable.reference_boombeach
+                ? new GameIconView(this, 8)
+                : new ImageView(this);
         gameIcon.setTag("home_game_icon");
-        gameIcon.setImageResource(selectedGame().artwork);
+        gameIcon.setImageResource(gameArtwork);
         gameIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         gameIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         selected.addView(gameIcon, new LinearLayout.LayoutParams(dp(30), dp(30)));
