@@ -30,7 +30,7 @@ public final class TunnelConfigTest {
         KcpTunnel.Phoenix phoenix=new KcpTunnel.Phoenix(List.of(old));
         assertEquals(old,phoenix.begin(0,100));
         phoenix.update(List.of());
-        assertTrue(phoenix.description(0,new long[]{0,-1},2100,false).contains("稳定"));
+        assertTrue(phoenix.description(0,new long[]{0,-1},2100,false).contains("隧道已连接"));
         assertNull(phoenix.advance(0,2200,new long[]{2000,-1}));
         assertNull(phoenix.begin(0,2300));
         phoenix.update(List.of(next));
@@ -113,7 +113,7 @@ public final class TunnelConfigTest {
         assertFalse(state.timedOut(0,9099,-1)); assertTrue(state.timedOut(0,9100,-1));
         assertEquals(backup,state.advance(0,9100,new long[]{-1,-1})); state.begin(0,9100);
         assertTrue(state.observe(0,0));
-        assertEquals("加速稳定 · 中转护航",state.description(0,new long[]{0,-1},9100,false));
+        assertEquals("隧道已连接 · 中转护航",state.description(0,new long[]{0,-1},9100,false));
         assertFalse(state.timedOut(0,14600,5499)); assertTrue(state.timedOut(0,14600,5500));
     }
 
@@ -138,7 +138,7 @@ public final class TunnelConfigTest {
                 backup=entry("backup.example.com","relay"),direct=entry("direct.example.com","direct");
         KcpTunnel.Phoenix state=established(List.of(primary,backup,direct));
         state.begin(0,0); state.begin(1,0);
-        assertEquals("加速稳定 · 中转护航 · 双通道",state.description(0,new long[]{0,0},100,false));
+        assertEquals("隧道已连接 · 中转护航 · 双通道",state.description(0,new long[]{0,0},100,false));
         assertTrue(state.timedOut(0,5500,5500));
         assertEquals(backup,state.advance(0,5500,new long[]{5500,5500})); state.begin(0,5500);
         assertEquals(direct,state.advance(1,5500,new long[]{-1,5500})); state.begin(1,5500);
@@ -158,7 +158,7 @@ public final class TunnelConfigTest {
         state.update(List.of(primary,direct));
         assertEquals(backup,state.slots[0].endpoint);
         assertFalse(state.timedOut(0,32000,20));
-        assertEquals("加速稳定 · 中转护航",state.description(0,new long[]{20,-1},32000,false));
+        assertEquals("隧道已连接 · 中转护航",state.description(0,new long[]{20,-1},32000,false));
         assertTrue(state.timedOut(0,34000,5500));
         assertEquals(primary,state.advance(0,34000,new long[]{1800,-1}));
     }
@@ -186,7 +186,7 @@ public final class TunnelConfigTest {
         ReflectionHelpers.setField(service,"games",new GameSelection(game,List.of(GameCatalog.find("boombeach"))));
         ReflectionHelpers.setField(service,"started",true);
         ReflectionHelpers.setStaticField(TunnelService.class,"snapshot",
-                new TunnelService.Snapshot(TunnelService.Phase.CONNECTED,"加速稳定",game.id,9091L));
+                new TunnelService.Snapshot(TunnelService.Phase.CONNECTED,"隧道已连接",game.id,9091L));
         try {
             ReflectionHelpers.setField(service,"route",new DeviceClient.Route(lease(game),game));
             assertFalse(TunnelService.reconnectAfterMaintenance());
@@ -275,7 +275,7 @@ public final class TunnelConfigTest {
         assertTrue(state.probesDue(0,12099,new long[]{0,-1}).isEmpty());
         assertEquals(List.of(primary,backup1,backup2),state.probesDue(0,12100,new long[]{0,-1}));
         state.returned(0,backup2,15120);
-        assertEquals("加速稳定 · 中转护航",state.description(0,new long[]{0,-1},15120,false));
+        assertEquals("隧道已连接 · 中转护航",state.description(0,new long[]{0,-1},15120,false));
         for (long now:new long[]{30120,60120,90120}) {
             assertTrue(state.probesDue(0,now,new long[]{0,-1}).isEmpty());
             assertEquals(backup2,state.slots[0].endpoint);

@@ -32,6 +32,7 @@ type filteredTUN struct {
 	generated                         chan []byte
 	check                             *time.Ticker
 	pending                           [][]byte // Owned by the TUN consumer.
+	game                              atomic.Pointer[gameMonitor]
 	google                            googleFilter
 	googleBillingDisabled             bool
 	gameGraceUntil, lastGameTrafficAt time.Time
@@ -120,6 +121,11 @@ func (f *filteredTUN) filterRead(dst, raw []byte) int {
 	f.mu.Lock()
 	packets, reply := f.filterGoogle(raw, time.Now())
 	f.mu.Unlock()
+	if observer := f.game.Load(); observer != nil {
+		// An empty result alone may be deferred filtering. Only a locally
+		// generated rejection is explicit evidence of a filtered upload.
+		observer.observe(raw, false, len(packets) > 0, len(packets) == 0 && len(reply) != 0)
+	}
 	f.writeTun(reply)
 	if len(packets) == 0 {
 		return 0
@@ -160,8 +166,14 @@ func (f *filteredTUN) Write(packet []byte) (int, error) {
 			if len(ready) == 1 && n == 0 && server.Temporary(err) {
 				return 0, err
 			}
+			if observer := f.game.Load(); observer != nil {
+				observer.observe(packet, true, false, true)
+			}
 			return n, io.ErrShortWrite
 		}
+	}
+	if observer := f.game.Load(); observer != nil && len(ready) > 0 {
+		observer.observe(packet, true, true, false)
 	}
 	return len(packet), nil
 }

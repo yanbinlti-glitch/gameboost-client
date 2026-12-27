@@ -3,6 +3,7 @@ package cn.xiaoduola.gameboost;
 import android.animation.ValueAnimator;
 import android.content.ComponentCallbacks;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
@@ -53,6 +54,8 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
         default void startGame() {}
         default boolean networkCheckAvailable() { return false; }
         default void checkNetwork() {}
+        default GameTrafficDiagnostics.Status gameStatus(){return null;}
+        default boolean recordGameIssue(){return false;}
         default java.util.List<GameCatalog.Game> switchableGames() { return java.util.Collections.emptyList(); }
         default boolean canSwitchGames() { return !switchableGames().isEmpty(); }
         default GameCatalog.Game foregroundGame() { return null; }
@@ -66,6 +69,9 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
     private BellBubble bubble;
     private ScrollView card;
     private TextView duration,status,connection,warningIcon,endGame,channelDot;
+    private TextView gameStatus,markGame;
+    private LinearLayout gameStatusRow;
+    private long markedUntil;
     private LinearLayout warning, gameTabs, statusPage, gameChoices;
     private TextView statusTab, gamesTab, networkMode, networkDot;
     private boolean showingGames;
@@ -81,6 +87,9 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
     private String lastConnection;
     private long paletteVersion=ThemePalette.revision();
     private final ThemePalette.Listener paletteListener=this::refresh;
+    private final SharedPreferences.OnSharedPreferenceChangeListener startupListener=(preferences,key) -> {
+        if (StartupSettings.FLOATING_OVERLAY.equals(key)) refresh();
+    };
     private float hidden;
     private boolean touchedHidden;
     private final Runnable resetEnd=() -> {
@@ -104,7 +113,12 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
         if (Looper.myLooper()!=Looper.getMainLooper()) { handler.post(this::start); return; }
         if (closed) return;
         requested=true;
-        if (!registered) { context.registerComponentCallbacks(this);ThemePalette.listen(paletteListener); registered=true; }
+        if (!registered) {
+            context.registerComponentCallbacks(this);
+            ThemePalette.listen(paletteListener);
+            StartupSettings.preferences(context).registerOnSharedPreferenceChangeListener(startupListener);
+            registered=true;
+        }
         handler.removeCallbacks(tick);
         update();
     }
@@ -139,16 +153,25 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
 
     private void update() {
         if (!requested || closed) return;
+        State state=controls.state();
+        if (!state.running()) { close(); return; }
+        if (!StartupSettings.floatingOverlay(context)) {
+            expanded=false;
+            dragging=false;
+            if (root!=null) detach();
+            return;
+        }
         if(root!=null&&paletteVersion!=ThemePalette.revision()){
             boolean open=expanded, gamesOpen=showingGames;float x=ballX,y=ballY;long confirm=endConfirmUntil;detach();paletteVersion=ThemePalette.revision();attach();expanded=open;ballX=x;ballY=y;endConfirmUntil=confirm;
             if (open && gamesOpen && controls.canSwitchGames()) setGamePage(true, false);
             if(confirm>SystemClock.elapsedRealtime()){endGame.setText(R.string.overlay_end_confirm);handler.postDelayed(resetEnd,confirm-SystemClock.elapsedRealtime());}relayout();
         }
-        State state=controls.state();
-        if (!state.running()) { close(); return; }
         try {
             if (Settings.canDrawOverlays(context)) {
-                if (root==null) attach();
+                if (root==null) {
+                    paletteVersion=ThemePalette.revision();
+                    attach();
+                }
                 render(state);
             } else detach();
         } catch (RuntimeException ignored) {
@@ -251,7 +274,10 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
         LinearLayout modeRow=new LinearLayout(context);modeRow.setGravity(Gravity.CENTER_VERTICAL);modeRow.addView(channelDot,new LinearLayout.LayoutParams(dp(15),-2));
         connection=new TextView(context); connection.setTextSize(12); connection.setTextColor(ThemePalette.current().accent);
         connection.setIncludeFontPadding(false);connection.setGravity(Gravity.CENTER_VERTICAL);
-        connection.setMaxLines(2);connection.setTag("overlay_connection");modeRow.addView(connection,new LinearLayout.LayoutParams(0,-2,1));
+        if (Build.VERSION.SDK_INT>=29) {
+            connection.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED);
+        }
+        connection.setMaxLines(large?3:2);connection.setTag("overlay_connection");modeRow.addView(connection,new LinearLayout.LayoutParams(0,-2,1));
         metrics.addView(modeRow,large?new LinearLayout.LayoutParams(-1,-2):new LinearLayout.LayoutParams(0,-2,1));
         duration=new TextView(context); duration.setTextSize(19); duration.setTextColor(ThemePalette.current().text);
         duration.setIncludeFontPadding(false);duration.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
@@ -287,6 +313,24 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
             detail.topMargin=dp(6);
             content.addView(networkRow,detail);
         }
+        gameStatusRow=new LinearLayout(context);
+        gameStatusRow.setGravity(Gravity.CENTER_VERTICAL);
+        gameStatusRow.setPaddingRelative(dp(8),0,0,0);
+        gameStatus=new TextView(context);gameStatus.setTextSize(12);gameStatus.setTag("overlay_game_status");
+        gameStatusRow.addView(gameStatus,new LinearLayout.LayoutParams(0,-2,1));
+        markGame=button(R.string.overlay_mark_game,"overlay_mark_game",()->{
+            if(SystemClock.elapsedRealtime()<markedUntil)return;
+            if(controls.recordGameIssue()){
+                markedUntil=SystemClock.elapsedRealtime()+15000;
+                markGame.setText(R.string.overlay_game_marked);
+                markGame.announceForAccessibility("已记录掉线时刻，可在在线客服中选择发送诊断");
+            }
+        });
+        markGame.setTextSize(12);markGame.setTextColor(ThemePalette.current().accent);
+        markGame.setBackground(GlassStyle.pill(context,ThemePalette.current().accent));
+        markGame.setMinHeight(dp(36));markGame.setPadding(dp(8),dp(5),dp(8),dp(5));
+        gameStatusRow.addView(markGame,new LinearLayout.LayoutParams(-2,-2));
+        content.addView(gameStatusRow,new LinearLayout.LayoutParams(-1,-2));
         warning=new LinearLayout(context); warning.setOrientation(LinearLayout.VERTICAL); warning.setTag("overlay_warning");
         warning.setPadding(dp(10),dp(8),dp(10),dp(8)); warning.setBackground(shape(ThemePalette.tonal(ThemePalette.C_20FFB300),ThemePalette.tonal(ThemePalette.C_55FFB300)));
         warningIcon=text(R.string.overlay_maintenance_title,14,ThemePalette.WARNING,true); warning.addView(warningIcon);
@@ -440,7 +484,11 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
         duration.setText(duration(SystemClock.elapsedRealtime(),state.startedAt()));
         status.setText(state.routeName());
         String diagnostic = state.network().message(context);
-        connection.setText(diagnostic.isEmpty() ? state.connection() : diagnostic);
+        String route=state.connection();
+        if (route!=null && route.startsWith("隧道已连接 · ") && route.lastIndexOf(" · ")>route.indexOf(" · ")) {
+            route=route.replace("隧道已连接 · ","隧道已连接\n");
+        }
+        connection.setText(diagnostic.isEmpty() ? route : diagnostic);
         int ink = state.network().abnormal() ? ThemePalette.WARNING : ThemePalette.current().accent;
         connection.setTextColor(ink);
         channelDot.setTextColor(ink);
@@ -448,6 +496,19 @@ final class FloatingOverlayManager implements AutoCloseable,ComponentCallbacks {
             String mode = state.network().mode(context);
             networkMode.setText(mode.isEmpty() ? context.getString(R.string.overlay_network_unknown) : mode);
             networkDot.setTextColor(ink);
+        }
+        var business=controls.gameStatus();
+        gameStatusRow.setVisibility(business==null?View.GONE:View.VISIBLE);
+        if(business!=null){
+            gameStatus.setText(business.label());
+            ThemePalette palette=ThemePalette.current();
+            int alertInk=ThemePalette.mix(ThemePalette.ERROR,palette.text,.22f);
+            int waitInk=ThemePalette.mix(ThemePalette.WARNING,palette.text,palette.dark?.12f:.38f);
+            gameStatus.setTextColor(business.alert()?alertInk:
+                    "suspected".equals(business.state())?waitInk:palette.text);
+            boolean marked=SystemClock.elapsedRealtime()<markedUntil;
+            markGame.setText(marked?R.string.overlay_game_marked:R.string.overlay_mark_game);
+            markGame.setEnabled(!marked);
         }
         boolean phoenix=lastConnection!=null && !lastConnection.equals(state.connection())
                 && (state.connection().contains("不死鸟") || state.connection().contains("备选")
@@ -593,13 +654,18 @@ boolean entering=expanded&&card.getVisibility()!=View.VISIBLE;card.setVisibility
             try { windows.removeViewImmediate(root); } catch (RuntimeException ignored) { }
         }
         root=null; bubble=null; warningIcon=null; endGame=null; channelDot=null;
+        gameStatusRow=null; gameStatus=null; markGame=null;
         gameTabs=null; gameChoices=null; statusPage=null; statusTab=null; gamesTab=null; networkMode=null; networkDot=null; showingGames=false;
     }
 
     @Override public void close() {
         if (Looper.myLooper()!=Looper.getMainLooper()) { handler.post(this::close); return; }
         closed=true; requested=false;ThemePalette.remove(paletteListener); handler.removeCallbacksAndMessages(null); detach();
-        if (registered) { context.unregisterComponentCallbacks(this); registered=false; }
+        if (registered) {
+            context.unregisterComponentCallbacks(this);
+            StartupSettings.preferences(context).unregisterOnSharedPreferenceChangeListener(startupListener);
+            registered=false;
+        }
     }
     @Override public void onConfigurationChanged(Configuration configuration) {
         if (requested && !closed) {

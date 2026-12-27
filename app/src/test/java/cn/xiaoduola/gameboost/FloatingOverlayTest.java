@@ -42,7 +42,10 @@ public final class FloatingOverlayTest {
     }
     private static final class Controls implements FloatingOverlayManager.Controls {
         boolean running=true,warning,allowGames=true;
-        int switches,ends,networkChecks;
+        int switches,ends,networkChecks,reports;
+        GameTrafficDiagnostics.Status business;
+        @Override public GameTrafficDiagnostics.Status gameStatus(){return business;}
+        @Override public boolean recordGameIssue(){reports++;return true;}
         boolean detectNetwork;
         NetworkRecovery.Status network=NetworkRecovery.Status.NORMAL;
         java.util.List<GameCatalog.Game> games = java.util.Collections.emptyList();
@@ -90,6 +93,17 @@ public final class FloatingOverlayTest {
             assertEquals(2,launches.get());
         }
     }
+    @Test public void disabledOverlaySkipsPermissionGuideAndContinuesGameLaunch() {
+        StartupSettings.setFloatingOverlay(context,false);
+        ShadowSettings.setCanDrawOverlays(false);
+        AtomicInteger launches=new AtomicInteger();
+        try (var controller=Robolectric.buildActivity(Activity.class).setup()) {
+            new OverlayPermissionGuide(controller.get(),false,launches::incrementAndGet).start();
+            assertEquals(1,launches.get());
+            assertFalse(StartupSettings.preferences(context).getBoolean("overlay_permission_asked",false));
+            assertNull(shadowOf(controller.get()).getNextStartedActivityForResult());
+        }
+    }
     @Test public void permissionGuideWaitsForActualSettingsGrant() {
         ShadowSettings.setCanDrawOverlays(false);
         AtomicInteger launches=new AtomicInteger();
@@ -104,6 +118,30 @@ public final class FloatingOverlayTest {
             assertEquals(1,launches.get());
             assertFalse(guide.result(999));
             guide.result(103); assertEquals(1,launches.get());
+        }
+    }
+
+    @Test public void gameIndicatorAndManualMarkAreIndependentOfTunnelAndSafeInLandscape(){
+        RuntimeEnvironment.setQualifiers("w852dp-h393dp-land-mdpi");
+        Controls controls=new Controls();controls.detectNetwork=true;
+        controls.business=new GameTrafficDiagnostics.Status("stalled","游戏回包中断",true);
+        try(var manager=new FloatingOverlayManager(context,controls)){
+            manager.start();
+            var view=root(manager);view.findViewWithTag("overlay_bubble").performClick();
+            TextView marker=view.findViewWithTag("overlay_mark_game");
+            TextView business=view.findViewWithTag("overlay_game_status");
+            TextView route=view.findViewWithTag("overlay_connection");
+            assertEquals("游戏回包中断",business.getText().toString());
+            int alert=business.getCurrentTextColor();
+            assertEquals(ThemePalette.mix(ThemePalette.ERROR,ThemePalette.current().text,.22f),alert);
+            assertTrue(android.graphics.Color.red(alert)>android.graphics.Color.green(alert));
+            assertEquals(android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED,route.getBreakStrategy());
+            assertFalse(route.getText().toString().contains("稳定"));
+            marker.performClick();marker.performClick();
+            assertEquals(1,controls.reports);assertEquals(0,controls.ends);assertEquals(0,controls.switches);
+            assertEquals("已记录",marker.getText().toString());
+            controls.business=new GameTrafficDiagnostics.Status("gap","游戏收发数据缺失",false);
+            refresh(manager);assertEquals("游戏收发数据缺失",business.getText().toString());
         }
     }
 
@@ -274,6 +312,35 @@ public final class FloatingOverlayTest {
             assertFalse(before.isAttachedToWindow()); assertTrue(controls.running);
             ShadowSettings.setCanDrawOverlays(true); refresh(manager);
             assertNotSame(before,root(manager));
+        }
+    }
+    @Test public void preferenceSwitchReattachesAndRemovesOverlayDuringTheSameSession() {
+        Controls controls=new Controls();
+        StartupSettings.setFloatingOverlay(context,false);
+        try (FloatingOverlayManager manager=new FloatingOverlayManager(context,controls)) {
+            manager.start();
+            manager.gameEntered();
+            assertNull(ReflectionHelpers.getField(manager,"root"));
+            assertNull(ReflectionHelpers.getField(manager,"entry"));
+
+            StartupSettings.setFloatingOverlay(context,true);
+            shadowOf(Looper.getMainLooper()).idle();
+            FrameLayout first=root(manager);
+            first.findViewWithTag("overlay_bubble").performClick();
+            assertEquals(View.VISIBLE,first.findViewWithTag("overlay_panel").getVisibility());
+
+            StartupSettings.setFloatingOverlay(context,false);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertNull(ReflectionHelpers.getField(manager,"root"));
+            assertFalse(first.isAttachedToWindow());
+            assertTrue(controls.running);
+            assertEquals(0,controls.ends);
+
+            StartupSettings.setFloatingOverlay(context,true);
+            shadowOf(Looper.getMainLooper()).idle();
+            FrameLayout restored=root(manager);
+            assertNotSame(first,restored);
+            assertEquals(View.GONE,restored.findViewWithTag("overlay_panel").getVisibility());
         }
     }
     @Test public void endGameRequiresSecondTapWithinThreeSecondsAndRemovesWindow() {

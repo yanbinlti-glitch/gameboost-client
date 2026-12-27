@@ -1,9 +1,11 @@
 package cn.xiaoduola.gameboost;
 
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -21,6 +23,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.shadows.ShadowSettings;
 import org.robolectric.RobolectricTestRunner;
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
@@ -142,6 +146,11 @@ public class AccountUiTest{
             Switch auto=decor.findViewWithTag("auto_launch_game_switch");
             assertNotNull(auto); assertTrue(auto.isChecked());
             auto.setChecked(false); assertFalse(StartupSettings.autoLaunchGame(activity));
+            Switch overlay=decor.findViewWithTag("floating_overlay_switch");
+            assertTrue(overlay.isChecked());
+            assertNotNull(find(decor,"游戏悬浮窗（推荐开启）"));
+            overlay.setChecked(false);
+            assertFalse(StartupSettings.floatingOverlay(activity));
             Switch google=decor.findViewWithTag("google_billing_switch");
             assertNotNull(google);
             assertFalse(google.isChecked());
@@ -156,7 +165,33 @@ public class AccountUiTest{
             ((View)row.getParent().getParent()).performClick();decor=follow(activity).getWindow().getDecorView();
             assertFalse(((Switch)decor.findViewWithTag("dual_network_switch")).isChecked());
             assertFalse(((Switch)decor.findViewWithTag("auto_launch_game_switch")).isChecked());
+            assertFalse(((Switch)decor.findViewWithTag("floating_overlay_switch")).isChecked());
             assertTrue(((Switch)decor.findViewWithTag("google_billing_switch")).isChecked());
+        }
+    }
+    @Test public void reEnablingOverlayOffersSystemPermissionAfterPreviousSkip() throws Exception {
+        seedProfile();
+        var context=RuntimeEnvironment.getApplication();
+        StartupSettings.preferences(context).edit().putBoolean("overlay_permission_asked",true).commit();
+        StartupSettings.setFloatingOverlay(context,false);
+        ShadowSettings.setCanDrawOverlays(false);
+        Intent intent=new Intent(context,AccountActivity.class).putExtra("page","startup");
+        try (var controller=Robolectric.buildActivity(AccountActivity.class,intent).setup()) {
+            AccountActivity activity=controller.get();
+            Switch toggle=activity.getWindow().getDecorView().findViewWithTag("floating_overlay_switch");
+            assertFalse(toggle.isChecked());
+            toggle.setChecked(true);
+            assertTrue(StartupSettings.floatingOverlay(context));
+            AlertDialog guide=ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(guide.isShowing());
+            guide.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            var request=shadowOf(activity).getNextStartedActivityForResult();
+            assertEquals(OverlayPermissionGuide.OVERLAY_REQUEST,request.requestCode);
+            assertEquals(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,request.intent.getAction());
+            ShadowSettings.setCanDrawOverlays(true);
+            activity.onActivityResult(request.requestCode,0,null);
+            assertTrue(toggle.isChecked());
         }
     }
     @Test public void kcpLeaseAcceptsOnlyMatchingAddressAndAuthenticatedKey() throws Exception {
@@ -193,8 +228,12 @@ public class AccountUiTest{
                 Switch auto=decor.findViewWithTag("auto_launch_game_switch");
                 assertNotNull(auto);assertTrue(auto.getWidth()>0);
                 assertTrue(auto.getContentDescription().toString().contains("就绪后"));
-                ViewGroup row=(ViewGroup)auto.getParent();
-                assertTrue("switch must not overlap its label",row.getChildAt(0).getRight()<=auto.getLeft());
+                Switch overlay=decor.findViewWithTag("floating_overlay_switch");
+                assertNotNull(overlay);assertTrue(overlay.getWidth()>0);
+                for (Switch toggle:new Switch[]{auto,overlay}) {
+                    ViewGroup row=(ViewGroup)toggle.getParent();
+                    assertTrue("switch must not overlap its label",row.getChildAt(0).getRight()<=toggle.getLeft());
+                }
                 String output=System.getProperty("gb.qa.output");
                 if (output!=null) {
                     Bitmap image=Bitmap.createBitmap(width,852,Bitmap.Config.ARGB_8888);NativeRender.draw(decor,new Canvas(image));

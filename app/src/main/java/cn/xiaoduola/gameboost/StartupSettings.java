@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 
 final class StartupSettings {
     private static final String DUAL_NETWORK = "dual_network";
+    static final String FLOATING_OVERLAY = "floating_overlay_enabled";
 
     static boolean dualNetwork(Context context) {
         return preferences(context).getBoolean(DUAL_NETWORK, true);
@@ -28,6 +29,14 @@ final class StartupSettings {
 
     static void setGoogleBilling(Context context,boolean enabled) {
         preferences(context).edit().putBoolean("google_billing_enabled",enabled).apply();
+    }
+
+    static boolean floatingOverlay(Context context) {
+        return preferences(context).getBoolean(FLOATING_OVERLAY,true);
+    }
+
+    static void setFloatingOverlay(Context context,boolean enabled) {
+        preferences(context).edit().putBoolean(FLOATING_OVERLAY,enabled).apply();
     }
 
     static SharedPreferences preferences(Context context) {

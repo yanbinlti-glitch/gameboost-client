@@ -29,7 +29,8 @@ public final class SupportChatActivity extends ClientActivity {
     private SupportEmojiPanel emojiPanel;private SupportToolsPanel toolsPanel;private View emojiToggle,moreToggle;private TextView submit;
     private android.net.Uri pendingFile;private String pendingRequest="",pickerOwner="";private static final int PICK_ATTACHMENT=71,PICK_CAMERA=73,PHOTO=0,FILE=1,CAMERA=2;private String captureName="",captureOwner="",pendingCaptureName="";private android.app.AlertDialog mediaDialog;
     private long clearedThrough;private int chatGeneration;
-    private android.app.AlertDialog clearDialog;
+    private android.app.AlertDialog clearDialog,diagnosisDialog;
+    private String diagnosticRequest="",diagnosticKey="";
     private final Runnable poll=new Runnable(){@Override public void run(){if(visible){load(false);handler.postDelayed(this,5000);}}};
     @Override public void onCreate(Bundle s){super.onCreate(s);account=AccountClient.email(this);page("在线客服");if(!AccountClient.logged(this)){button(content,"登录后联系客服",ThemePalette.current().accent,()->{open(AccountActivity.class);finish();});return;}
         scroll=(ScrollView)content.getParent();history=column();history.setPadding(0,dp(8),0,dp(16));content.addView(history);
@@ -44,10 +45,100 @@ public final class SupportChatActivity extends ClientActivity {
     @Override protected void onResume(){super.onResume();if(history!=null){if(!account.equals(AccountClient.email(this))){finish();return;}handler.post(poll);}}
     @Override protected void onPause(){handler.removeCallbacks(poll);saveCache();super.onPause();}
     @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putString("draft_account",account);if(draft!=null)state.putString("draft",draft.getText().toString());state.putBoolean("emoji_open",emojiPanel!=null&&emojiPanel.isOpen());state.putString("retry_body",retryBody);state.putString("retry_id",retryId);state.putString("pending_file",pendingFile==null?"":pendingFile.toString());state.putString("pending_request",pendingRequest);state.putString("picker_owner",pickerOwner);state.putBoolean("tools_open",toolsPanel!=null&&toolsPanel.isOpen());state.putString("capture_name",captureName);state.putString("capture_owner",captureOwner);state.putString("pending_capture_name",pendingCaptureName);}
-    @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);if(clearDialog!=null)clearDialog.dismiss();if(mediaDialog!=null)mediaDialog.dismiss();if(emojiPanel!=null)emojiPanel.stopMotion();if(toolsPanel!=null)toolsPanel.stopMotion();if(isFinishing()&&!captureName.isEmpty())SupportCapture.discard(this,captureName);super.onDestroy();}
+    @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);if(clearDialog!=null)clearDialog.dismiss();if(diagnosisDialog!=null)diagnosisDialog.dismiss();if(mediaDialog!=null)mediaDialog.dismiss();if(emojiPanel!=null)emojiPanel.stopMotion();if(toolsPanel!=null)toolsPanel.stopMotion();if(isFinishing()&&!captureName.isEmpty())SupportCapture.discard(this,captureName);super.onDestroy();}
     @Override public void onBackPressed(){if(emojiPanel!=null&&emojiPanel.isOpen()){showEmojiPanel(false,true);return;}if(toolsPanel!=null&&toolsPanel.isOpen()){showToolsPanel(false,true);return;}super.onBackPressed();}
     private void load(boolean older){if(loading||busy||history==null||!visible){finishPullRefresh();return;}if(older&&!hasMore){finishPullRefresh();return;}loading=true;int generation=chatGeneration;long cursor=messages.isEmpty()?0:older?messages.firstKey():messages.lastKey();
         worker.execute(()->{try{JSONObject result=AccountClient.callForAccount(this,account,"/api/customer/support?"+(older?"before=":"after=")+cursor,null);runOnUiThread(()->{if(generation!=chatGeneration)return;loading=false;finishPullRefresh();if(!visible||isDestroyed()||!account.equals(AccountClient.email(this)))return;JSONArray items=result.optJSONArray("items");if(items==null)return;clearedThrough=Math.max(clearedThrough,result.optLong("cleared_through"));boolean removed=!messages.headMap(clearedThrough,true).isEmpty();messages.headMap(clearedThrough,true).clear();for(int i=0;i<items.length();i++){JSONObject m=items.optJSONObject(i);if(m!=null&&m.optLong("id")>clearedThrough)messages.put(m.optLong("id"),m);}if(older||cursor==0||removed)hasMore=result.optBoolean("has_more");saveCache();if(items.length()>0||removed||messages.isEmpty()){draw(older);markRead();}message.setText("");});}catch(Exception e){runOnUiThread(()->{if(generation!=chatGeneration)return;loading=false;finishPullRefresh();if(visible&&!isDestroyed()&&account.equals(AccountClient.email(this)))error(e);});}});
+    }
+    private void chooseDiagnostic(){
+        showToolsPanel(false,false);
+        if(busy || isFinishing() || isDestroyed())return;
+        if(!account.equals(AccountClient.email(this))){finish();return;}
+        String device=AccountClient.diagnosticDevice(this);
+        LocalOperationLog.initialize(this);
+        var errors=LocalOperationLog.errorsFor(device);
+        if(errors.isEmpty()){
+            diagnosisDialog=new PaletteDialogBuilder(this).setTitle("发送诊断")
+                    .setMessage("最近 7 天没有可发送的异常记录。正常日志不会发送给客服。")
+                    .setPositiveButton("知道了",null).show();
+            return;
+        }
+        var palette=ThemePalette.current();
+        ScrollView viewport=new ScrollView(this);
+        LinearLayout list=column();
+        list.addView(label("最近 7 天 · 仅显示异常，选中后可预览",13,palette.muted,false));
+        addErrors(list,errors,device,0);
+        viewport.addView(list,new ScrollView.LayoutParams(-1,-2));
+        diagnosisDialog=new PaletteDialogBuilder(this).setTitle("选择异常记录").setView(viewport)
+                .setNegativeButton("取消",null).show();
+    }
+    private void addErrors(LinearLayout list,java.util.List<LocalOperationLog.Entry> errors,String device,int first){
+        var palette=ThemePalette.current();
+        int end=Math.min(first+12,errors.size());
+        for(int i=first;i<end;i++){
+            LocalOperationLog.Entry entry=errors.get(i);
+            LinearLayout row=column();
+            row.setTag("diagnostic_error_"+i);
+            row.setFocusable(true);
+            row.setPadding(dp(12),dp(10),dp(12),dp(10));
+            row.setBackground(GlassStyle.surface(this,12,GlassStyle.NORMAL));
+            String when=diagnosticTime(entry)+(entry.eventSeq>0?"   ·   #"+entry.eventSeq:"");
+            String reason=entry.message.isEmpty()?entry.title:entry.message;
+            row.addView(label(when,12,palette.muted,false));
+            gap(row,4);row.addView(label(reason,15,palette.text,true));
+            row.setContentDescription(when+"，"+reason+"，查看发送内容");
+            row.setOnClickListener(v->confirmDiagnostic(entry,device));
+            gap(list,9);list.addView(row,new LinearLayout.LayoutParams(-1,-2));
+        }
+        if(end<errors.size()){
+            TextView more=label("加载更早的异常",14,palette.accent,true);
+            more.setGravity(Gravity.CENTER);more.setMinHeight(dp(48));more.setFocusable(true);
+            more.setOnClickListener(v->{list.removeView(v);addErrors(list,errors,device,end);});
+            list.addView(more,new LinearLayout.LayoutParams(-1,-2));
+        }
+    }
+    private static String diagnosticTime(LocalOperationLog.Entry entry){
+        return new java.text.SimpleDateFormat("MM-dd HH:mm:ss",java.util.Locale.CHINA)
+                .format(new java.util.Date(entry.at));
+    }
+    private boolean stillOwned(String device,LocalOperationLog.Entry entry){
+        return !isFinishing() && !isDestroyed() && account.equals(AccountClient.email(this))
+                && device.equals(AccountClient.diagnosticDevice(this)) && LocalOperationLog.errorsFor(device).contains(entry);
+    }
+    private void confirmDiagnostic(LocalOperationLog.Entry entry,String device){
+        diagnosisDialog.dismiss();
+        if(!stillOwned(device,entry)){message.setText("记录已变更，请重新选择");return;}
+        String reason=entry.message.isEmpty()?entry.title:entry.message;
+        diagnosisDialog=new PaletteDialogBuilder(this).setTitle("发送给客服？")
+                .setMessage(diagnosticTime(entry)+(entry.eventSeq>0?"   ·   #"+entry.eventSeq:"")+"\n"+reason+"\n"+entry.diagnostic
+                        +"\n\n客服可按编号查看这次加速的监控记录。正常日志、草稿和附件不会发送。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("发送",(dialog,which)->shareDiagnostic(entry,device)).show();
+    }
+    private void shareDiagnostic(LocalOperationLog.Entry entry,String device){
+        if(busy || !stillOwned(device,entry)){message.setText("记录已变更，请重新选择");return;}
+        String key=entry.diagnostic+"/"+entry.eventSeq;
+        if(!diagnosticKey.equals(key)){
+            diagnosticKey=key;
+            diagnosticRequest=java.util.UUID.randomUUID().toString();
+        }
+        String request=diagnosticRequest;
+        async(()->{
+            try{return AccountClient.shareDiagnostic(this,account,device,entry.diagnostic,entry.eventSeq,request);}
+            catch(AccountClient.Error failure){
+                if(failure.status==409||failure.status==404)return failure;
+                throw failure;
+            }
+        },result->{
+            if(!account.equals(AccountClient.email(this))||!device.equals(AccountClient.diagnosticDevice(this))){finish();return;}
+            if(result instanceof AccountClient.Error failure){
+                diagnosisDialog=new PaletteDialogBuilder(this).setTitle("诊断未发送").setMessage(failure.getMessage())
+                        .setPositiveButton("知道了",null).show();
+                return;
+            }
+            diagnosticKey=diagnosticRequest="";
+            message.setText("诊断已发送");load(false);
+        });
     }
     private void confirmClear(){
         if(busy||messages.isEmpty()||!account.equals(AccountClient.email(this)))return;
@@ -78,7 +169,7 @@ public final class SupportChatActivity extends ClientActivity {
         SupportComposerIcon more=new SupportComposerIcon(this,SupportComposerIcon.MORE);moreToggle=more;more.setTag("support_more");more.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);more.setContentDescription("展开更多功能");more.setFocusable(true);more.setOnClickListener(v->showToolsPanel(!toolsPanel.isOpen(),true));composer.addView(more,new LinearLayout.LayoutParams(dp(44),dp(48)));
         submit=label("发送",14,p.defaultColors()?0xFFFFFFFF:p.onAccent,true);submit.setTag("support_send");submit.setGravity(Gravity.CENTER);submit.setPadding(dp(9),dp(10),dp(9),dp(10));submit.setMinWidth(dp(48));submit.setMinHeight(dp(44));submit.setMaxLines(1);submit.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);int blue=p.defaultColors()?(p.dark?0xFF2B7BFF:0xFF1683FF):p.accent;submit.setBackground(chatSurface(22,new int[]{blue,blue}));GlassStyle.softShadow(submit,3);submit.setOnClickListener(v->{if(!busy)send(draft.getText().toString());});LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(-2,-2);sendParams.setMarginEnd(dp(4));composer.addView(submit,sendParams);footer.addView(composer);fixedFooter(footer);
         emojiPanel=new SupportEmojiPanel(this,account,this::insertEmoji,()->SupportEmojiPanel.deletePrevious(draft));footer.addView(emojiPanel,new LinearLayout.LayoutParams(-1,-2));
-        toolsPanel=new SupportToolsPanel(this,()->pickAttachment(PHOTO),()->pickAttachment(CAMERA),()->pickAttachment(FILE),()->{showToolsPanel(false,false);if(!busy)send(MessageHub.diagnostic(this));});footer.addView(toolsPanel,new LinearLayout.LayoutParams(-1,-2));
+        toolsPanel=new SupportToolsPanel(this,()->pickAttachment(PHOTO),()->pickAttachment(CAMERA),()->pickAttachment(FILE),this::chooseDiagnostic);footer.addView(toolsPanel,new LinearLayout.LayoutParams(-1,-2));
         draft.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void afterTextChanged(android.text.Editable value){}public void onTextChanged(CharSequence s,int start,int before,int count){updateSend();}});updateSend();
         draft.setOnClickListener(v->{if(emojiPanel.isOpen()||toolsPanel.isOpen()){showEmojiPanel(false,false);showToolsPanel(false,false);showKeyboard();}});getWindow().setNavigationBarColor(p.surface);
     }
@@ -109,7 +200,9 @@ public final class SupportChatActivity extends ClientActivity {
         int y=scroll.getScrollY(),height=history.getHeight();boolean atBottom=height-y-scroll.getHeight()<dp(80);history.removeAllViews();ThemePalette p=ThemePalette.current();double previous=0;
         if(messages.isEmpty()){TextView empty=label("暂无聊天记录",13,p.muted,false);empty.setGravity(Gravity.CENTER);empty.setPadding(0,dp(24),0,dp(24));empty.setTag("support_empty");history.addView(empty);}
         for(java.util.Map.Entry<Long,JSONObject> entry:messages.entrySet()){
-            JSONObject m=entry.getValue();boolean self="customer".equals(m.optString("sender"));String body=m.optString("body");boolean diagnostic=body.startsWith("【连接诊断】")||body.startsWith("诊断信息");
+            JSONObject m=entry.getValue();boolean self="customer".equals(m.optString("sender"));String body=m.optString("body");JSONObject card=m.optJSONObject("diagnostic");
+            if(card!=null&&self)body+="\n"+card.optString("code")+"\n"+timeLabel(card.optDouble("occurred"),System.currentTimeMillis());
+            boolean diagnostic=card!=null||body.startsWith("【连接诊断】")||body.startsWith("诊断信息");
             double created=m.optDouble("created_at");if(created>0&&needsTime(previous,created)){TextView time=label(timeLabel(created,System.currentTimeMillis()),12,p.muted,false);time.setTag("support_time_"+entry.getKey());time.setGravity(Gravity.CENTER);time.setPadding(0,dp(8),0,dp(14));history.addView(time,new LinearLayout.LayoutParams(-1,-2));}previous=created;
             LinearLayout row=new LinearLayout(this);row.setTag("support_message_"+entry.getKey());row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity((self?Gravity.END:Gravity.START)|Gravity.TOP);row.setClipChildren(false);row.setClipToPadding(false);
             if(!self){ChatGlyph avatar=new ChatGlyph(this,ChatGlyph.SUPPORT);avatar.setTag("support_avatar_"+entry.getKey());avatar.setBackground(GlassStyle.surface(this,16,GlassStyle.NORMAL));GlassStyle.softShadow(avatar,2);LinearLayout.LayoutParams avatarParams=new LinearLayout.LayoutParams(dp(32),dp(32));avatarParams.setMarginEnd(dp(8));row.addView(avatar,avatarParams);}

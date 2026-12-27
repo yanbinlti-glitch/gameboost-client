@@ -21,7 +21,8 @@ final class OverlayPermissionGuide {
     }
 
     void start() {
-        if (!Settings.canDrawOverlays(activity) && (force || !asked("overlay_permission_asked"))) {
+        if (StartupSettings.floatingOverlay(activity) && !Settings.canDrawOverlays(activity)
+                && (force || !asked("overlay_permission_asked"))) {
             ask(R.string.overlay_permission_title,R.string.overlay_permission_message,"overlay_permission_asked",
                     () -> open(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                             Uri.parse("package:"+activity.getPackageName())),OVERLAY_REQUEST),this::finish);

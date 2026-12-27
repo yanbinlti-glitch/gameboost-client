@@ -92,6 +92,7 @@ public final class MainActivity extends Activity {
         }
     };
     private String pendingGameId;
+    private ConnectionDiagnostics.Trace pendingDiagnostics;
     private TextView homeGameAction, homeGameHint;
     private LinearLayout homeGameCard;
     private SharedPreferences preferences;
@@ -144,6 +145,7 @@ public final class MainActivity extends Activity {
         // Do not restore old diagnostic pages, exported text, IP results, or diagnostic logs.
         if (state != null && REVISION.equals(state.getString("uiRevision"))) {
             pendingGameId=state.getString("pendingGameId");
+            pendingDiagnostics=ConnectionDiagnostics.restore(this,state.getBundle("pendingDiagnostics"));
             tab = Math.max(0, Math.min(3, state.getInt("tab", 0)));
             myPage = Math.max(0, Math.min(2, state.getInt("myPage", 0)));
             Bundle savedScroll = state.getBundle("scrollPositions");
@@ -203,6 +205,7 @@ public final class MainActivity extends Activity {
         saveScroll();
         state.putString("uiRevision", REVISION);
         state.putString("pendingGameId",pendingGameId);
+        if (pendingDiagnostics!=null) state.putBundle("pendingDiagnostics",pendingDiagnostics.save());
         state.putBoolean("downloadProgressPending",downloadProgressPending);
         state.putInt("tab", tab);
         state.putInt("myPage", myPage);
@@ -211,6 +214,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        ConnectionDiagnostics.resume(this);
         resumed = true;
         appUpdates.resume();
         connectionHandler.removeCallbacks(refreshHub);
@@ -372,7 +376,8 @@ public final class MainActivity extends Activity {
         hero.addView(accelerationButton,new LinearLayout.LayoutParams(Math.min(dp(getResources().getConfiguration().screenWidthDp-36),dp(AccelerationButtonView.FRAME_WIDTH_DP)),accelerationButton.preferredHeightPx()));
         hero.setMinimumHeight(accelerationButton.preferredHeightPx()+dp(20));
         homeGameAction=accelerationButton.actionView();homeGameAction.setTag("game_action");
-        homeHint=centeredText("",12,ThemePalette.current().muted,false);homeHint.setTag("home_hint");homeHint.setVisibility(View.GONE);hero.addView(homeHint);parent.addView(hero,new LinearLayout.LayoutParams(-1,0,1));
+        homeHint=centeredText("",12,ThemePalette.current().muted,false);homeHint.setTag("home_hint");homeHint.setVisibility(View.GONE);hero.addView(homeHint);
+        parent.addView(hero,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout network=column();network.setTag("network_panel");network.setBackground(GlassStyle.surface(this,20,GlassStyle.NETWORK));GlassStyle.softShadow(network,ThemePalette.current().dark?2:10);network.setClipChildren(false);network.setClipToPadding(false);network.addView(metrics());
         networkWave=new NetworkWaveView(this);networkWave.setTag("network_wave");networkWave.setVisibility(View.GONE);network.addView(networkWave,new LinearLayout.LayoutParams(-1,0));parent.addView(network,new LinearLayout.LayoutParams(-1,-2));updateHomeState();
     }
@@ -458,6 +463,7 @@ public final class MainActivity extends Activity {
                 showGameSelection(() -> multiSwitch.setChecked(GameSelection.enabled(preferences)));
             } else if (GameSelection.enabled(preferences)) {
                 GameSelection.disable(preferences);
+                clearPendingDiagnostics("cancelled",null);
                 pendingGameId = null;
                 showSelectionEffectiveMessage();
                 render();
@@ -562,6 +568,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             selection.save(preferences);
+            clearPendingDiagnostics("cancelled",null);
             pendingGameId = null;
             if (!TunnelService.status().active()) syncSavedGame();
             dialog.dismiss();
@@ -859,6 +866,7 @@ public final class MainActivity extends Activity {
     private void chooseGame(int index) {
         if (index==game) { navigate(0,0); return; }
         Runnable select=() -> {
+            clearPendingDiagnostics("cancelled",null);
             pendingGameId=null;
             if (TunnelService.status().active()) TunnelService.disconnect(this);
             game=index;
@@ -936,17 +944,27 @@ public final class MainActivity extends Activity {
     private void toggleConnection() {
         if (TunnelService.status().phase==TunnelService.Phase.STOPPING) return;
         if (TunnelService.status().active()) {
+            clearPendingDiagnostics("cancelled",null);
             pendingGameId=null;
             TunnelService.disconnect(this); record("停止游戏连接"); updateHomeState(); return;
         }
+        clearPendingDiagnostics("cancelled",null);
+        // A new attempt can fail before the service even receives an intent.
+        if (TunnelService.status().phase==TunnelService.Phase.FAILED) {
+            TunnelService.clearLastFailure();
+            updateHomeState();
+        }
+        ConnectionDiagnostics.Trace trace=ConnectionDiagnostics.begin(this);
         GameSelection selection = GameSelection.read(preferences, selectedGame());
         GameCatalog.Game missing = selection.firstMissing(this);
         if (missing != null) {
+            trace.record("failed",ConnectionDiagnostics.fields("reason","game_missing"));
             showMessage("未检测到国际服", "请先安装或启用" + missing.name + "国际服，再开始连接。");
             return;
         }
-        if (!hasConnectionIdentity()) { startActivity(new Intent(this,AccountActivity.class)); return; }
-        if (AccountClient.selected(this).isEmpty()) { startActivity(new Intent(this,RoutesActivity.class)); return; }
+        if (!hasConnectionIdentity()) { trace.record("cancelled",ConnectionDiagnostics.fields()); startActivity(new Intent(this,AccountActivity.class)); return; }
+        if (AccountClient.selected(this).isEmpty()) { trace.record("cancelled",ConnectionDiagnostics.fields()); startActivity(new Intent(this,RoutesActivity.class)); return; }
+        pendingDiagnostics=trace;
         pendingGameId=selectedGame().id;
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 102);
@@ -964,7 +982,7 @@ public final class MainActivity extends Activity {
         if (code == 102 && pendingMatches()) prepareVpn();
     }
     private void prepareVpn() {
-        if (!pendingMatches()) { pendingGameId=null; return; }
+        if (!pendingMatches()) { clearPendingDiagnostics("cancelled",null); pendingGameId=null; return; }
         Intent consent = VpnService.prepare(this);
         if (consent != null) startActivityForResult(consent, 101);
         else startPendingConnection();
@@ -974,20 +992,35 @@ public final class MainActivity extends Activity {
             GameSelection selection = GameSelection.read(preferences, selectedGame());
             GameCatalog.Game missing = selection.firstMissing(this);
             if (missing == null) {
-                TunnelService.connect(this, selection);
+                if (pendingDiagnostics!=null) pendingDiagnostics.record("vpn_allowed",ConnectionDiagnostics.fields());
+                TunnelService.connect(this, selection, pendingDiagnostics);
+                pendingDiagnostics=null;
                 record("启动" + selectedGame().name + "国际服连接");
             } else {
-                showMessage("未检测到国际服", "请先安装或启用" + missing.name + "国际服。");
+                failPendingConnection("game_missing","未检测到国际服","请先安装或启用" + missing.name + "国际服。");
             }
         }
+        clearPendingDiagnostics("cancelled",null);
         pendingGameId=null; updateHomeState();
+    }
+    private void clearPendingDiagnostics(String code,String reason) {
+        if (pendingDiagnostics!=null) pendingDiagnostics.record(code,ConnectionDiagnostics.fields("reason",reason));
+        pendingDiagnostics=null;
+    }
+    private void failPendingConnection(String reason,String title,String message) {
+        clearPendingDiagnostics("failed",reason);
+        showMessage(title,message);
     }
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (overlayGuide!=null && overlayGuide.result(requestCode)) return;
         if (requestCode == 101) {
             if (resultCode == RESULT_OK) startPendingConnection();
-            else { pendingGameId=null; updateHomeState(); }
+            else {
+                if (pendingGameId!=null) failPendingConnection("vpn_denied","VPN 授权未通过","请在下次加速时允许建立 VPN 连接。");
+                pendingGameId=null;
+                updateHomeState();
+            }
         }
     }
 

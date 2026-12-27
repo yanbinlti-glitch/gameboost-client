@@ -79,10 +79,99 @@ public class SupportComposerTest {
         try{SupportCapture.file(c,"../device.enc");fail("invalid path accepted");}catch(IOException expected){}
         android.content.pm.PackageInfo info=c.getPackageManager().getPackageInfo(c.getPackageName(),android.content.pm.PackageManager.GET_PERMISSIONS);List<String> permissions=info.requestedPermissions==null?Collections.emptyList():Arrays.asList(info.requestedPermissions);assertFalse(permissions.contains(android.Manifest.permission.CAMERA));assertFalse(permissions.contains(android.Manifest.permission.RECORD_AUDIO));
     }
-    @Test public void diagnosticActionSendsOnlyOnTapAndPreservesTypedMessage()throws Exception{
-        try(var host=open()){SupportChatActivity a=host.get();input(a).setText("我的问题描述");action(a,"support_diagnostic");flush(a);assertEquals(1,posts.size());assertTrue(posts.get(0).getString("body").startsWith("【连接诊断】"));assertEquals("我的问题描述",input(a).getText().toString());assertFalse(tools(a).isOpen());}
+    private String device()throws Exception{
+        String id="b".repeat(32);
+        ReflectionHelpers.setStaticField(AccountClient.class,"cached",AccountClient.state(c).put("account_device_id",id));
+        LocalOperationLog.initialize(c);LocalOperationLog.clear();
+        return id;
     }
-    private void render(SupportChatActivity a,int width,int height,String name)throws Exception{View root=a.getWindow().getDecorView();root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));root.layout(0,0,width,height);NativeRender.prepare(root);String dir=System.getProperty("gb.qa.output");if(dir==null)return;Bitmap image=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);NativeRender.draw(root,new Canvas(image));try(FileOutputStream out=new FileOutputStream(new File(dir,name+".png"))){image.compress(Bitmap.CompressFormat.PNG,100,out);}image.recycle();}
+    private android.app.AlertDialog dialog(){
+        var popup=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(popup);assertTrue(popup.isShowing());return popup;
+    }
+    @Test public void diagnosticEmptySkipsNormalOperationsOtherDevicesAndAllAutomaticPosts()throws Exception{
+        device();LocalOperationLog.record("选择游戏：原始正常日志");
+        LocalOperationLog.failure(System.currentTimeMillis(),"a".repeat(32),"GB-"+"5".repeat(24),false,"entry_timeout");
+        try(var host=open()){
+            var a=host.get();action(a,"support_diagnostic");flush(a);
+            assertTrue(posts.isEmpty());
+            String body=text(dialog().getWindow().getDecorView());
+            assertTrue(body,body.contains("没有可发送的异常"));
+            assertFalse(body.contains("原始正常日志"));assertFalse(body.contains("GB-"));
+        }finally{LocalOperationLog.clear();}
+    }
+    @Test public void diagnosticActionRequiresSelectionAndConfirmationAndPreservesTypedMessage()throws Exception{
+        String device=device(),code="GB-"+"3".repeat(24);
+        LocalOperationLog.record("正常操作不外发");
+        LocalOperationLog.failure(System.currentTimeMillis(),device,code,false,"probe_no_reply");
+        try(var host=open()){
+            var a=host.get();input(a).setText("我的问题描述");action(a,"support_diagnostic");flush(a);
+            assertTrue(posts.isEmpty());assertFalse(tools(a).isOpen());
+            View row=dialog().getWindow().getDecorView().findViewWithTag("diagnostic_error_0");
+            assertNotNull(row);assertTrue(text(row).contains("未收到探测回包"));
+            row.performClick();flush(a);assertTrue(posts.isEmpty());
+            String body=text(dialog().getWindow().getDecorView());
+            assertTrue(body.contains(code));assertFalse(body.contains("正常操作不外发"));
+            dialog().getButton(-1).performClick();flush(a);
+            assertEquals(1,posts.size());var post=posts.get(0);
+            assertEquals(3,post.length());assertEquals(code,post.getString("diagnostic_code"));
+            assertEquals(0,post.getInt("event_seq"));assertTrue(post.getString("request_id").length()>=8);
+            assertEquals("我的问题描述",input(a).getText().toString());
+        }finally{LocalOperationLog.clear();}
+    }
+    @Test public void sendOnlyTheSelectedEventFromTheSameConnectionInBothThemes()throws Exception{
+        String device=device(),code="GB-"+"c".repeat(24);
+        long now=System.currentTimeMillis();
+        LocalOperationLog.incident(now-8*86400000L,device,code,1,"failback_exit","exit");
+        LocalOperationLog.record("正常加速日志");
+        LocalOperationLog.failure(now-500000,device,code,false,"probe_no_reply",9);
+        LocalOperationLog.incident(now-120000,device,code,12,"game_fault","no_downlink");
+        LocalOperationLog.incident(now-10000,device,code,16,"game_report","manual");
+        for(String theme:new String[]{"dark","light"}){
+            ThemePalette.appearance(c,theme);
+            try(var host=open()){
+                var a=host.get();posts.clear();action(a,"support_diagnostic");flush(a);
+                View list=dialog().getWindow().getDecorView();
+                assertNotNull(list.findViewWithTag("diagnostic_error_2"));
+                assertNull(list.findViewWithTag("diagnostic_error_3"));
+                assertFalse(text(list).contains("正常加速日志"));
+                assertFalse(text(list).contains("退出中转"));
+                renderView(list,360,600,"diagnostic-list-"+theme);
+                list.findViewWithTag("diagnostic_error_1").performClick();flush(a);
+                View preview=dialog().getWindow().getDecorView();
+                assertTrue(text(preview).contains("游戏回包持续中断"));
+                assertTrue(text(preview).contains("#12"));
+                assertFalse(text(preview).contains("未收到探测回包"));
+                assertTrue(posts.isEmpty());
+                renderView(preview,360,440,"diagnostic-confirm-"+theme);
+                dialog().getButton(-1).performClick();flush(a);
+                assertEquals(1,posts.size());
+                JSONObject payload=posts.get(0);
+                assertEquals(12,payload.getInt("event_seq"));assertEquals(code,payload.getString("diagnostic_code"));
+                assertEquals(3,payload.length());
+            }
+        }
+        LocalOperationLog.clear();
+    }
+    @Test public void diagnosticPaginationAndAChangedOwnerCannotSendThePreviousSelection()throws Exception{
+        String device=device(),code="GB-"+"d".repeat(24);
+        for(int i=0;i<14;i++)LocalOperationLog.incident(System.currentTimeMillis(),device,code,30+i,"game_fault","reset_in");
+        try(var host=open()){
+            var a=host.get();action(a,"support_diagnostic");flush(a);
+            View list=dialog().getWindow().getDecorView();
+            assertNotNull(list.findViewWithTag("diagnostic_error_11"));assertNull(list.findViewWithTag("diagnostic_error_12"));
+            var more=new java.util.ArrayList<View>();list.findViewsWithText(more,"加载更早的异常",View.FIND_VIEWS_WITH_TEXT);
+            assertEquals(1,more.size());more.get(0).performClick();flush(a);
+            list.findViewWithTag("diagnostic_error_13").performClick();flush(a);
+            ReflectionHelpers.setStaticField(AccountClient.class,"cached",AccountClient.state(c).put("account_device_id","0".repeat(32)));
+            dialog().getButton(-1).performClick();flush(a);
+            assertTrue(posts.isEmpty());
+        }finally{LocalOperationLog.clear();}
+    }
+    private void render(SupportChatActivity a,int width,int height,String name)throws Exception{
+        renderView(a.getWindow().getDecorView(),width,height,name);
+    }
+    private void renderView(View root,int width,int height,String name)throws Exception{root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));root.layout(0,0,width,height);NativeRender.prepare(root);String dir=System.getProperty("gb.qa.output");if(dir==null)return;Bitmap image=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);NativeRender.draw(root,new Canvas(image));try(FileOutputStream out=new FileOutputStream(new File(dir,name+".png"))){image.compress(Bitmap.CompressFormat.PNG,100,out);}image.recycle();}
     @Test public void previewsKeepTheComposerVisibleInBothThemesAndSmallLargeTextWindows()throws Exception{
         for(String theme:new String[]{"light","dark"}){ThemePalette.appearance(c,theme);AccountCache.write(c,AccountClient.email(c),"support",new JSONObject().put("items",new JSONArray().put(new JSONObject().put("id",1).put("sender","admin").put("body","您好，请发送问题截图或诊断信息，我来帮您核对。").put("created_at",System.currentTimeMillis()/1000d))));
             try(var host=open()){SupportChatActivity a=host.get();render(a,393,852,"composer165-closed-"+theme);more(a);render(a,393,852,"composer165-tools-"+theme);assertTrue(tools(a).getHeight()>100);input(a).setText("你好，我想咨询一下线路问题");face(a);render(a,393,852,"composer165-emoji-"+theme);assertTrue(emojis(a).getHeight()>100);assertFalse(tools(a).isOpen());}

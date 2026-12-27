@@ -21,6 +21,9 @@ final class TunnelWarmup {
     }
     void unstable() { consecutive=0; }
     void cancel() { cancelled=true; consecutive=0; }
+    // Read-only observation of the actual gate. Do not maintain a second success streak.
+    int consecutiveSamples() { return consecutive; }
+    boolean sampleFresh(long now) { return consecutive>0 && now-lastSuccess<=FRESH_MS; }
     Result check(long now,boolean healthy,boolean exitReady) {
         if (cancelled) return Result.FAILED;
         if (!healthy) unstable();

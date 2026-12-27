@@ -26,6 +26,19 @@ public final class WarmupLifecycleTest {
         static boolean ready, closed, retryAvailable;
         static int retries;
         static int recoveries, renewals;
+        static UsageDiagnostics.Link observedLink;
+        private UsageDiagnostics.Link active;
+        @Implementation protected boolean recordActivePath() {
+            if (active==observedLink) return false;
+            active=observedLink;
+            return true;
+        }
+        static long up,down;
+        @Implementation protected UsageDiagnostics.Frame usageFrame(long now,boolean healthy) {
+            if (observedLink==null) return null;
+            return new UsageDiagnostics.Frame(now,healthy,observedLink.network(),observedLink,
+                    up,down,0,0,0,healthy?20:6000,!healthy);
+        }
         static DeviceClient.Route openedRoute;
         @Implementation protected void __constructor__(android.net.VpnService service,DeviceClient.Route route,
                 GameSelection games,android.net.ConnectivityManager.NetworkCallback cellular,
@@ -68,6 +81,7 @@ public final class WarmupLifecycleTest {
         NativeTunnel.ready=false; NativeTunnel.closed=false; NativeTunnel.retryAvailable=false;
         NativeTunnel.recoveries=NativeTunnel.renewals=NativeTunnel.retries=0;
         NativeTunnel.openedRoute=null;
+        NativeTunnel.observedLink=null;
         controller=Robolectric.buildService(TunnelService.class).create(); service=controller.get();
         probes=ReflectionHelpers.getField(service,"probes");
         ReflectionHelpers.setField(service,"game",GameCatalog.ALL[0]);
@@ -191,6 +205,18 @@ public final class WarmupLifecycleTest {
         assertEquals(1,NativeTunnel.renewals);
         assertEquals(readyAt,(long)ReflectionHelpers.<Long>getField(service,"startedAt"));
     }
+    @Test public void failureTextNamesOnlyTheObservedWarmupStage(){
+        var hints=new java.util.HashSet<String>();
+        for(String code:new String[]{"probe_submit_failed","probe_not_ready","probe_no_reply","probe_invalid",
+                "probe_unstable","probe_receive_failed","path_unhealthy","tunnel_not_found","probe_socket_error"}){
+            String label=TunnelService.warmupHint(code);
+            assertFalse(code,label.isEmpty());assertFalse(label.contains("GB-"));
+            assertFalse(label.contains("运营商"));assertFalse(label.contains("服务器未收到"));
+            assertTrue(label,hints.add(label));
+        }
+        assertEquals("",TunnelService.warmupHint("unknown-secret"));
+        assertEquals("",TunnelService.warmupHint("entry_timeout"));
+    }
     @Test public void deadlineWithoutStableRepliesFailsAndClosesInsteadOfHanging() throws Exception {
         NativeTunnel.ready=true; tick(); advance(4000); tick();
         assertEquals(TunnelService.Phase.WARMING_UP,TunnelService.status().phase);
@@ -199,6 +225,54 @@ public final class WarmupLifecycleTest {
         assertTrue(ReflectionHelpers.<Boolean>getField(probes,"closed"));
         assertTrue(ReflectionHelpers.<String>getField(service,"failure").contains("预热未通过"));
         stop();
+    }
+    @Test @Config(shadows={NativeTunnel.class,ConnectionDiagnosticsTest.Http.class})
+    public void warmupFailureCopiesTheReportedAttemptOnlyFromSettingsLogs() throws Exception {
+        String device="3".repeat(32),attempt="a".repeat(32);
+        var queue=context.getSharedPreferences("connection_diagnostics",0);
+        var storage=ReflectionHelpers.<java.util.concurrent.ExecutorService>getStaticField(ConnectionDiagnostics.class,"STORAGE");
+        queue.edit().clear().commit();
+        LocalOperationLog.clear();
+        ReflectionHelpers.setStaticField(ConnectionDiagnostics.class,"inFlight",true);
+        try {
+            ReflectionHelpers.setStaticField(AccountClient.class,"cached",new JSONObject()
+                    .put("account",new JSONObject()).put("account_device_id",device));
+            var clicked=ConnectionDiagnostics.begin(context,attempt);
+            var trace=ConnectionDiagnostics.restore(context,clicked.save());
+            trace.bindLease(route().kcpLease);
+            ReflectionHelpers.setField(service,"attempt",trace.id);
+            ReflectionHelpers.setField(service,"diagnostics",trace);
+            probes.setDiagnostics(trace);
+            NativeTunnel.ready=true;
+            tick();
+            assertEquals(TunnelService.Phase.WARMING_UP,TunnelService.status().phase);
+            advance(TunnelWarmup.HARD_LIMIT_MS);
+            tick();
+            assertTrue(ReflectionHelpers.<String>getField(service,"failure").contains("预热未通过"));
+            stop();
+            storage.submit(()->{}).get(3,java.util.concurrent.TimeUnit.SECONDS);
+            var events=new org.json.JSONArray(queue.getString("outbox","[]"));
+            JSONObject last=events.getJSONObject(events.length()-1).getJSONObject("event");
+            assertEquals("failed",last.getString("code"));
+            assertEquals(attempt,last.getString("attempt"));
+            assertTrue(last.getJSONObject("details").has("lease_ref"));
+            var failures=LocalOperationLog.snapshotFor(device);
+            assertEquals(1,failures.size());
+            assertEquals(Math.round(last.getDouble("at")*1000),failures.get(0).at);
+            try(var page=Robolectric.buildActivity(LogsActivity.class).setup()){
+                var decor=page.get().getWindow().getDecorView();
+                var clipboard=page.get().getSystemService(android.content.ClipboardManager.class);
+                decor.findViewWithTag("copy_diagnostic_"+failures.get(0).id).performClick();
+                String copied=clipboard.getPrimaryClip().getItemAt(0).getText().toString();
+                assertEquals("GB-4031b6457f3af447cf0e2405",copied);
+                assertEquals(ConnectionDiagnostics.diagnosticId(device,last.getString("attempt")),copied);
+            }
+        } finally {
+            ReflectionHelpers.setStaticField(AccountClient.class,"cached",new JSONObject());
+            ReflectionHelpers.setStaticField(ConnectionDiagnostics.class,"inFlight",false);
+            queue.edit().clear().commit();
+            LocalOperationLog.clear();
+        }
     }
     @Test public void initialPlatformTimeoutSchedulesOnlyOneNetworkRetry() throws Exception {
         ReflectionHelpers.setField(service,"route",null);
@@ -237,6 +311,143 @@ public final class WarmupLifecycleTest {
         assertEquals(0,TunnelService.status().startupNotice);
         assertEquals(NetworkRecovery.WIFI,TunnelService.status().networkStatus.network());
         assertSame(shared,ReflectionHelpers.getField(service,"kcp"));
+    }
+
+    @Test @Config(shadows={NativeTunnel.class,ConnectionDiagnosticsTest.Http.class})
+    public void entryTimeoutBeforeFirstProbeKeepsRetryWarmupInRoundTwo() throws Exception {
+        var queue=context.getSharedPreferences("connection_diagnostics",0);
+        var storage=ReflectionHelpers.<java.util.concurrent.ExecutorService>getStaticField(ConnectionDiagnostics.class,"STORAGE");
+        queue.edit().clear().commit();
+        ReflectionHelpers.setStaticField(ConnectionDiagnostics.class,"inFlight",true);
+        try {
+            ReflectionHelpers.setStaticField(AccountClient.class,"cached",new JSONObject()
+                    .put("account_device_id","3".repeat(32)).put("account",new JSONObject()));
+            var trace=ConnectionDiagnostics.begin(context);
+            trace.bindLease(route().kcpLease);
+            ReflectionHelpers.setField(service,"attempt",trace.id);
+            ReflectionHelpers.setField(service,"diagnostics",trace);
+            probes.setDiagnostics(trace);
+            NativeTunnel.retryAvailable=true;
+            tick();
+            advance(14999); tick();
+            assertEquals(0,NativeTunnel.retries);
+            advance(1); tick();
+            assertEquals(1,NativeTunnel.retries);
+            NativeTunnel.ready=true; tick();
+            assertEquals(TunnelService.Phase.WARMING_UP,TunnelService.status().phase);
+            advance(2500); replies(true); tick();
+            assertEquals(TunnelService.Phase.CONNECTED,TunnelService.status().phase);
+            storage.submit(()->{}).get(3,java.util.concurrent.TimeUnit.SECONDS);
+            var events=new org.json.JSONArray(queue.getString("outbox","[]"));
+            var actual=new java.util.ArrayList<String>();
+            String ref=null;
+            for (int i=1;i<events.length();i++) {
+                var event=events.getJSONObject(i).getJSONObject("event");
+                var data=event.getJSONObject("details");
+                assertEquals(trace.id,event.getString("attempt"));
+                if (ref==null) ref=data.getString("lease_ref");
+                assertEquals(ref,data.getString("lease_ref"));
+                String code=event.getString("code");
+                if ("entry_result".equals(code)) {
+                    assertEquals("entry_timeout",data.getString("reason"));
+                    assertEquals("retry",data.getString("outcome"));
+                }
+                if ("warmup_result".equals(code)) assertEquals("ready",data.getString("outcome"));
+                if (code.equals("entry_result") || code.startsWith("warmup_") || code.equals("connected"))
+                    actual.add(code+data.optInt("round"));
+            }
+            assertEquals(java.util.List.of("entry_result1","warmup_started2","warmup_result2","connected0"),actual);
+        } finally {
+            stop();
+            storage.submit(()->{}).get(3,java.util.concurrent.TimeUnit.SECONDS);
+            ReflectionHelpers.setStaticField(ConnectionDiagnostics.class,"inFlight",false);
+            ReflectionHelpers.setStaticField(AccountClient.class,"cached",new JSONObject());
+            queue.edit().clear().commit();
+        }
+    }
+
+    private void usageTick(long ms,boolean healthy,UsageDiagnostics.Link link,long up,long down) throws Exception {
+        NativeTunnel.observedLink=link;
+        NativeTunnel.up=up;
+        NativeTunnel.down=down;
+        NativeTunnel.ready=healthy;
+        advance(ms);
+        tick();
+        var sampling=ReflectionHelpers.<java.util.concurrent.atomic.AtomicBoolean>getField(service,"samplingUsage");
+        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (sampling.get() && System.nanoTime()<deadline) Thread.sleep(5);
+        assertFalse("optional telemetry blocked the service",sampling.get());
+    }
+
+    @Test @Config(shadows={NativeTunnel.class,ConnectionDiagnosticsTest.Http.class})
+    public void inUseRecoveryDoesNotRestartWarmupOrChangeManualStop() throws Exception {
+        exerciseUsage(false);
+    }
+
+    @Test @Config(shadows={NativeTunnel.class,ConnectionDiagnosticsTest.Http.class})
+    public void failedDirectAndRelayThenClosedTunnelKeepExplicitDrop() throws Exception {
+        exerciseUsage(true);
+    }
+
+    private void exerciseUsage(boolean drop) throws Exception {
+        var queue=context.getSharedPreferences("connection_diagnostics",0);
+        var storage=ReflectionHelpers.<java.util.concurrent.ExecutorService>getStaticField(ConnectionDiagnostics.class,"STORAGE");
+        queue.edit().clear().commit();
+        ReflectionHelpers.setStaticField(ConnectionDiagnostics.class,"inFlight",true);
+        var direct=new UsageDiagnostics.Link(0,1,6,"direct","1".repeat(32),"wifi","unknown");
+        var relay=new UsageDiagnostics.Link(1,1,13,"relay","4".repeat(32),"cellular","path_timeout");
+        try {
+            ReflectionHelpers.setStaticField(AccountClient.class,"cached",new JSONObject()
+                    .put("account_device_id","3".repeat(32)).put("account",new JSONObject()));
+            var trace=ConnectionDiagnostics.begin(context);
+            trace.bindLease(route().kcpLease);
+            ReflectionHelpers.setField(service,"attempt",trace.id);
+            ReflectionHelpers.setField(service,"diagnostics",trace);
+            probes.setDiagnostics(trace);
+            NativeTunnel.ready=true;
+            tick();
+            assertNull(ReflectionHelpers.getField(service,"usage"));
+            advance(2500); replies(true);
+            usageTick(0,true,direct,10,20);
+            assertEquals(TunnelService.Phase.CONNECTED,TunnelService.status().phase);
+            usageTick(1000,false,direct,25,20);
+            usageTick(1000,true,relay,100,120);
+            if (drop) {
+                for (int n=1;n<=5;n++) usageTick(1000,false,relay,100+10*n,120);
+                NativeTunnel.closed=true;
+                tick();
+            } else {
+                usageTick(1000,true,relay,200,250);
+                // Re-select two already installed slots between ordinary 1 s samples.
+                usageTick(500,true,direct,220,280);
+                usageTick(500,true,relay,260,330);
+                assertEquals(TunnelService.Phase.CONNECTED,TunnelService.status().phase);
+            }
+            stop();
+            storage.submit(()->{}).get(3,java.util.concurrent.TimeUnit.SECONDS);
+            var all=new org.json.JSONArray(queue.getString("outbox","[]"));
+            var codes=new java.util.ArrayList<String>();
+            for (int i=0;i<all.length();i++) {
+                var event=all.getJSONObject(i).getJSONObject("event");
+                assertEquals(trace.id,event.getString("attempt"));
+                codes.add(event.getString("code"));
+            }
+            assertEquals(1,java.util.Collections.frequency(codes,"warmup_started"));
+            assertEquals(1,java.util.Collections.frequency(codes,"connected"));
+            assertEquals(1,java.util.Collections.frequency(codes,"usage_fault"));
+            assertEquals(drop?1:3,java.util.Collections.frequency(codes,"usage_switch"));
+            assertEquals(drop,codes.contains("usage_unrecovered"));
+            assertEquals(!drop,codes.contains("usage_recovered"));
+            assertEquals(drop?"dropped":"disconnected",codes.get(codes.size()-1));
+            assertEquals(drop?"tunnel_closed":"manual_stop",
+                    all.getJSONObject(all.length()-1).getJSONObject("event").getJSONObject("details").getString("reason"));
+            assertEquals(1,NativeTunnel.recoveries);
+        } finally {
+            ReflectionHelpers.setStaticField(ConnectionDiagnostics.class,"inFlight",false);
+            ReflectionHelpers.setStaticField(AccountClient.class,"cached",new JSONObject());
+            queue.edit().clear().commit();
+            LocalOperationLog.clear();
+        }
     }
 
     @Test public void delayedStableRepliesAfterFourSecondsStillOpenTheGate() {

@@ -47,6 +47,20 @@ final class ProbeRunner implements AutoCloseable {
     private HttpURLConnection activeHttp;
     private boolean exitInFlight, warming;
     private TunnelWarmup warmup;
+    private ConnectionDiagnostics.Trace diagnostics;
+    private KcpTunnel diagnosticTunnel;
+    private volatile UsageDiagnostics.Probe usageProbe;
+    UsageDiagnostics.Probe usageProbe() { return usageProbe; }
+
+    // Consume the result of the existing VPN-bound probe once. No extra sends.
+    private void recordUsage(long start,String result,double rtt,byte[] packet) {
+        if (!warming && connected && diagnostics!=null)
+            usageProbe=new UsageDiagnostics.Probe(start,SystemClock.elapsedRealtime(),result,
+                    rtt<0?-1:Math.round(rtt),packet==null?null:ConnectionDiagnostics.probeTag(packet));
+    }
+    private int diagnosticRound, sentCount, replyCount, timeoutCount, invalidCount;
+    private int sendErrors, receiveErrors;
+    private String diagnosticIssue;
     private ProbeStats.Result latest=new ProbeStats.Result("—","—","—","采样中");
     private volatile DeviceClient.Route route;
     private volatile boolean connected, closed;
@@ -59,6 +73,13 @@ final class ProbeRunner implements AutoCloseable {
 
     ProbeRunner(Context context) {
         this.context=context.getApplicationContext();
+    }
+
+    synchronized void setDiagnostics(ConnectionDiagnostics.Trace trace) { diagnostics=trace; }
+    synchronized void setDiagnosticTunnel(KcpTunnel tunnel) { diagnosticTunnel=tunnel; }
+    private void recordProbe(String code,JSONObject data) {
+        if (diagnosticTunnel!=null) diagnosticTunnel.sampleDiagnosticPath(data);
+        diagnostics.record(code,data);
     }
     private void cycle(long epoch) {
         try { tick(epoch); }
@@ -74,16 +95,45 @@ final class ProbeRunner implements AutoCloseable {
         }
     }
     synchronized void startWarmup(DeviceClient.Route value,long now) {
+        startWarmup(value,now,diagnosticRound+1);
+    }
+    synchronized void startWarmup(DeviceClient.Route value,long now,int startupRound) {
         reset();
         if (closed) return;
         route=value; connected=true; warming=true; warmup=new TunnelWarmup(now);
+        // An earlier round may have ended during the handshake, before any UDP probe.
+        diagnosticRound=startupRound;
+        boolean ready=value.nodeProbe!=null && value.nodeProbe.optBoolean("ready");
+        if (!ready) diagnosticIssue="probe_not_ready";
+        if (diagnostics!=null) recordProbe("warmup_started",ConnectionDiagnostics.fields("round",diagnosticRound,"probe_ready",ready));
         long epoch=generation;
         nextTask=executor.schedule(() -> cycle(epoch),0,TimeUnit.MILLISECONDS);
     }
     synchronized TunnelWarmup.Result readiness(long now,boolean healthy) {
         return closed || warmup==null ? TunnelWarmup.Result.FAILED : warmup.check(now,healthy,isIpv4(exit));
     }
-    synchronized void finishWarmup() { warming=false; }
+    synchronized void finishWarmup() { warming=false; usageProbe=null; }
+    synchronized String diagnosticReason(boolean healthy) {
+        if ("probe_not_ready".equals(diagnosticIssue)) return diagnosticIssue;
+        // A final timeout does not erase earlier verified responses in this round.
+        if (replyCount>0) return "probe_unstable";
+        if (invalidCount>0) return "probe_invalid";
+        if (sendErrors>0 && sentCount==0) return "probe_submit_failed";
+        if (receiveErrors>0) return "probe_receive_failed";
+        if (timeoutCount>0) return "probe_no_reply";
+        if (!healthy) return "path_unhealthy";
+        return diagnosticIssue==null ? "warmup_failed" : diagnosticIssue;
+    }
+    synchronized void reportWarmup(String outcome,boolean healthy) {
+        if (diagnostics==null || warmup==null) return;
+        long now=SystemClock.elapsedRealtime();
+        diagnostics.record("warmup_result",ConnectionDiagnostics.fields(
+                "outcome",outcome,"reason","ready".equals(outcome)?null:diagnosticReason(healthy),
+                "healthy",healthy,"exit_ready",isIpv4(exit),"consecutive",warmup.consecutiveSamples(),
+                "fresh",warmup.sampleFresh(now),"round_ms",Math.max(0,now-warmup.startedAt),
+                "send_errors",sendErrors,"receive_errors",receiveErrors,
+                "round",diagnosticRound,"sent",sentCount,"received",replyCount,"timeouts",timeoutCount,"rejected",invalidCount));
+    }
     synchronized void update(DeviceClient.Route value, boolean ready) {
         if (closed) return;
         route=value;
@@ -98,9 +148,13 @@ final class ProbeRunner implements AutoCloseable {
     synchronized void reset() {
         if (closed) return;
         connected=false; route=null; generation++; warming=false;
+        usageProbe=null;
         exitRequest++;
         if (warmup!=null) warmup.cancel();
         warmup=null;
+        sentCount=replyCount=timeoutCount=invalidCount=0;
+        sendErrors=receiveErrors=0;
+        diagnosticIssue=null;
         if (nextTask!=null) nextTask.cancel(false);
         if (exitTask!=null) exitTask.cancel(true);
         if (activeSocket!=null) activeSocket.close();
@@ -129,7 +183,13 @@ final class ProbeRunner implements AutoCloseable {
         }
         Network network=NetworkPaths.tunnel(context,current.address);
         if (network==null) {
-            synchronized (this) { if (generation==epoch && warmup!=null) warmup.unstable(); }
+            synchronized (this) {
+                if (generation==epoch) recordUsage(-1,"unavailable",-1,null);
+                if (generation==epoch && warmup!=null) {
+                    warmup.unstable();
+                    if (warming && !"probe_not_ready".equals(diagnosticIssue)) diagnosticIssue="tunnel_not_found";
+                }
+            }
             publish(epoch,new ProbeStats.Result("—","—","—","等待隧道")); return;
         }
         if (previous != null && !previous.equals(network)) {
@@ -148,27 +208,46 @@ final class ProbeRunner implements AutoCloseable {
         startExit(epoch,current,network,now);
         ProbeStats.Result result;
         if (current.nodeProbe==null || !current.nodeProbe.optBoolean("ready")) {
-            synchronized (this) { if (generation==epoch && warmup!=null) warmup.unstable(); }
+            synchronized (this) {
+                if (generation==epoch && warmup!=null) warmup.unstable();
+                if (generation==epoch) recordUsage(-1,"unavailable",-1,null);
+            }
             stats=new ProbeStats(); result=new ProbeStats.Result("—","—","—","节点检测未就绪");
         } else {
+            boolean sent=false;
+            byte[] packet=null;
+            String stage="socket";
             try {
-                byte[] packet=new byte[128]; random.nextBytes(packet);
+                packet=new byte[128]; random.nextBytes(packet);
                 ByteBuffer.wrap(packet).put(new byte[]{'G','B','Q','2'}).putLong(++sequence);
-                boolean sent=false; double rtt=-1;
+                double rtt=-1;
+                String tag=null,firstInvalid=null;
+                int rejected=0;
+                String receiveIssue="probe_no_reply";
                 long start=SystemClock.elapsedRealtimeNanos();
                 try (DatagramSocket socket=new DatagramSocket(null)) {
                     synchronized (this) {
                         if (closed || generation!=epoch || !connected) return;
                         activeSocket=socket;
                     }
+                    stage="bind";
                     network.bindSocket(socket); socket.bind(null);
+                    stage="connect";
                     socket.connect(InetAddress.getByName(current.nodeProbe.getString("address")),current.nodeProbe.getInt("port"));
+                    stage="send";
                     start=SystemClock.elapsedRealtimeNanos();
                     socket.send(new DatagramPacket(packet,packet.length)); sent=true;
                     long budget=2000;
                     synchronized (this) {
                         if (warming && warmup!=null) budget=Math.max(1,Math.min(1500,
                                 warmup.startedAt+TunnelWarmup.HARD_LIMIT_MS-SystemClock.elapsedRealtime()));
+                        if (warming && generation==epoch) {
+                            sentCount++;
+                            if (diagnostics!=null) {
+                                tag=ConnectionDiagnostics.probeTag(packet);
+                                recordProbe("probe_sent",ConnectionDiagnostics.fields("round",diagnosticRound,"sequence",sequence,"probe_tag",tag));
+                            }
+                        }
                     }
                     long deadline=start+budget*1000000L;
                     while (SystemClock.elapsedRealtimeNanos()<deadline) {
@@ -179,8 +258,26 @@ final class ProbeRunner implements AutoCloseable {
                         if (validNodeReply(packet,bytes,response.getLength())) {
                             rtt=(SystemClock.elapsedRealtimeNanos()-start)/1000000.0; break;
                         }
+                        rejected++;
+                        synchronized (this) {
+                            if (warming && generation==epoch) {
+                                invalidCount++;
+                                if (rejected==1) {
+                                    firstInvalid=response.getLength()!=128 ? "length" :
+                                            bytes[0]!='G' || bytes[1]!='B' || bytes[2]!='R' || bytes[3]!='2' ? "header" : "payload";
+                                    // A deadline or cancellation can interrupt the wait for a valid reply.
+                                    // Keep the first invalid observation; further rejects are only counted.
+                                    if (diagnostics!=null && tag!=null) recordProbe("probe_invalid",ConnectionDiagnostics.fields(
+                                            "round",diagnosticRound,"sequence",sequence,"probe_tag",tag,
+                                            "validation","invalid","invalid_reason",firstInvalid));
+                                }
+                            }
+                        }
                     }
-                } catch (Exception error) { if (!sent) throw error; }
+                } catch (Exception error) {
+                    if (!sent) throw error;
+                    if (!(error instanceof java.net.SocketTimeoutException)) receiveIssue="probe_receive_failed";
+                }
                 finally { synchronized (this) { if (generation==epoch) activeSocket=null; } }
                 stats.add(sequence,start/1000000,rtt);
                 synchronized (this) {
@@ -188,9 +285,36 @@ final class ProbeRunner implements AutoCloseable {
                     result=stats.result(SystemClock.elapsedRealtime());
                     publish(epoch,result);
                     if (warmup!=null) warmup.sample(SystemClock.elapsedRealtime(),rtt);
+                    boolean receiveError="probe_receive_failed".equals(receiveIssue);
+                    String validation=rtt>=0?"valid":rejected>0?"invalid":receiveError?"error":"none";
+                    if (warming) {
+                        if (rtt>=0) { replyCount++; diagnosticIssue=null; }
+                        else {
+                            if (receiveError) receiveErrors++;
+                            else if (rejected==0) timeoutCount++;
+                            diagnosticIssue=rejected>0?"probe_invalid":receiveIssue;
+                        }
+                        if (diagnostics!=null && tag!=null) recordProbe("probe_sample",ConnectionDiagnostics.fields(
+                                "round",diagnosticRound,"sequence",sequence,"probe_tag",tag,"outcome",rtt>=0?"ready":"failed",
+                                "validation",validation,
+                                "rejected",rejected,"invalid_reason",firstInvalid,
+                                "reason",rtt>=0?null:diagnosticIssue,"rtt_ms",rtt>=0?Math.round(rtt):null));
+                    } else recordUsage(start/1000000,validation,rtt,packet);
                 }
             } catch (Exception error) {
-                synchronized (this) { if (generation==epoch && warmup!=null) warmup.unstable(); }
+                synchronized (this) {
+                    if (generation==epoch) recordUsage(now,sent?"error":"send_failed",-1,packet);
+                    if (generation==epoch && warmup!=null) {
+                        warmup.unstable();
+                        if (warming && !sent) {
+                            sendErrors++;
+                            diagnosticIssue="probe_submit_failed";
+                            if (diagnostics!=null) recordProbe("probe_submit_failed",ConnectionDiagnostics.fields(
+                                    "round",diagnosticRound,"sequence",sequence,"stage",stage,"reason",diagnosticIssue,
+                                    "probe_tag",packet==null?null:ConnectionDiagnostics.probeTag(packet)));
+                        } else if (warming) diagnosticIssue="probe_socket_error";
+                    }
+                }
                 result=new ProbeStats.Result("—","—","—","节点探测暂不可用");
             }
         }

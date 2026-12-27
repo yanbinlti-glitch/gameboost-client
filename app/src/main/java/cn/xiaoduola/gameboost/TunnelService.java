@@ -50,6 +50,9 @@ public final class TunnelService extends VpnService {
     }
     private static volatile Snapshot snapshot = new Snapshot(Phase.IDLE, "尚未连接", null, 0);
     static Snapshot status() { return snapshot; }
+    static synchronized void clearLastFailure() {
+        if (snapshot.phase==Phase.FAILED) snapshot=new Snapshot(Phase.IDLE,"尚未连接",null,snapshot.generation);
+    }
 
     static synchronized GameSelection activeGames() {
         TunnelService current = instance;
@@ -76,7 +79,11 @@ public final class TunnelService extends VpnService {
     private GameCatalog.Game reconnectGame;
     private boolean switchLanding;
     private long generation;
-    private final String attempt = UUID.randomUUID().toString().replace("-", "");
+    private String attempt = UUID.randomUUID().toString().replace("-", "");
+    private ConnectionDiagnostics.Trace diagnostics;
+    private volatile UsageDiagnostics usage;
+    private volatile KcpTunnel monitoredTunnel;
+    private final java.util.concurrent.atomic.AtomicBoolean samplingUsage=new java.util.concurrent.atomic.AtomicBoolean();
     private final TunnelTasks tasks = new TunnelTasks();
     private final java.util.concurrent.atomic.AtomicBoolean reportInFlight = new java.util.concurrent.atomic.AtomicBoolean();
     private KcpTunnel kcp;
@@ -201,7 +208,8 @@ public final class TunnelService extends VpnService {
     }
 
     private static final class KcpUnavailable extends Exception {
-        KcpUnavailable(String message) { super(message); }
+        final String diagnosticReason;
+        KcpUnavailable(String message,String diagnosticReason) { super(message); this.diagnosticReason=diagnosticReason; }
     }
 
     record StoreConnection(Network network, String routeName, long generation) {
@@ -254,16 +262,32 @@ public final class TunnelService extends VpnService {
     static synchronized void connect(Context context, GameSelection games) {
         connect(context, games, false);
     }
+    static synchronized void connect(Context context, GameSelection games, ConnectionDiagnostics.Trace trace) {
+        connect(context,games,false,trace);
+    }
     private static synchronized void connect(Context context, GameSelection games, boolean switchLanding) {
-        if (snapshot.active()) return;
+        connect(context,games,switchLanding,null);
+    }
+    private static synchronized void connect(Context context, GameSelection games, boolean switchLanding, ConnectionDiagnostics.Trace trace) {
+        if (snapshot.active()) {
+            if (trace!=null) trace.record("cancelled",ConnectionDiagnostics.fields());
+            return;
+        }
+        if(trace==null || !trace.device.equals(AccountClient.diagnosticDevice(context)))
+            trace=ConnectionDiagnostics.begin(context);
         GameCatalog.Game game = games.primary();
         long request=requests.incrementAndGet();
         snapshot = new Snapshot(Phase.CONNECTING, "正在建立加速通道...", game.id, request);
+        trace.record("vpn_requested",ConnectionDiagnostics.fields());
         try { context.startForegroundService(new Intent(context, TunnelService.class)
                 .putExtra("game_id",game.id).putExtra("generation",request).putExtra("switch_landing",switchLanding)
+                .putExtra("connection_diagnostics",trace.save())
                 .putExtra("secondary_game_ids", games.secondaryIds())
                 .putExtra("overlay_requested",switchLanding)); }
-        catch (RuntimeException error) { snapshot = new Snapshot(Phase.FAILED, "系统未允许启动，请重新授权 VPN",game.id,request); }
+        catch (RuntimeException error) {
+            trace.record("failed",ConnectionDiagnostics.fields("reason","vpn_start_failed","stage","dispatch"));
+            snapshot = new Snapshot(Phase.FAILED,"系统未允许启动，请重新授权 VPN",game.id,request);
+        }
     }
     static synchronized void disconnect(Context context) {
         if (instance!=null) instance.reconnectGame=null;
@@ -289,7 +313,7 @@ public final class TunnelService extends VpnService {
     }
     @Override public void onRevoke() {
         synchronized (TunnelService.class) { reconnectGame=null; }
-        requestStop("VPN 已断开或授权被撤销");
+        requestStop("VPN 已断开或授权被撤销","tunnel_closed");
     }
     @Override public void onCreate() {
         super.onCreate();
@@ -304,6 +328,16 @@ public final class TunnelService extends VpnService {
                 return new FloatingOverlayManager.State(started && currentConnection() && snapshot.phase==Phase.CONNECTED,startedAt,
                         current==null?"":current.name,snapshot.message,maintenance.warning(),
                         snapshot.networkStatus);
+            }
+            @Override public GameTrafficDiagnostics.Status gameStatus() {
+                KcpTunnel owner=monitoredTunnel;
+                if (owner==null||owner.gameTraffic==null||!currentConnection()) return null;
+                return owner.gameTraffic.status(foregroundGame().id,SystemClock.elapsedRealtime());
+            }
+            @Override public boolean recordGameIssue() {
+                KcpTunnel owner=monitoredTunnel;
+                return currentConnection() && owner!=null && owner.gameTraffic!=null
+                        && owner.gameTraffic.report(foregroundGame().id,SystemClock.elapsedRealtime());
             }
             @Override public boolean networkCheckAvailable() { return true; }
             @Override public void checkNetwork() {
@@ -396,16 +430,24 @@ public final class TunnelService extends VpnService {
         switchLanding=intent.getBooleanExtra("switch_landing",false);
         overlayRequested=intent.getBooleanExtra("overlay_requested",false);
         generation=intent.getLongExtra("generation",-1);
+        diagnostics=ConnectionDiagnostics.restore(this,intent.getBundleExtra("connection_diagnostics"));
+        if (diagnostics!=null && !diagnostics.device.equals(AccountClient.diagnosticDevice(this)))
+            diagnostics=ConnectionDiagnostics.begin(this);
+        if (diagnostics!=null) attempt=diagnostics.id;
         try {
             if (Build.VERSION.SDK_INT >= 34) startForeground(21, notification("正在连接测试节点"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED);
             else startForeground(21, notification("正在连接测试节点"));
         } catch (RuntimeException error) {
+            diagnostic("failed","reason","vpn_start_failed","stage","foreground");
             if (game!=null) publish(Phase.FAILED, "前台连接启动失败，请检查 VPN 授权");
             stopSelf(); return START_NOT_STICKY;
         }
         if (game==null || generation!=snapshot.generation || snapshot.phase!=Phase.CONNECTING) {
+            diagnostic("cancelled");
             stopSelfResult(id); return START_NOT_STICKY;
         }
+        if (diagnostics==null) diagnostics=ConnectionDiagnostics.begin(this,attempt);
+        probes.setDiagnostics(diagnostics);
         games = GameSelection.fromIds(game, intent.getStringArrayExtra("secondary_game_ids"));
         foregroundGame = game;
         started = true;
@@ -423,9 +465,10 @@ public final class TunnelService extends VpnService {
                 }
             }
         } catch (RuntimeException error) {
-            requestStop("无法保持 VPN 后台运行，请重新连接");
+            requestStop("无法保持 VPN 后台运行，请重新连接","vpn_start_failed","wake_lock");
             return START_NOT_STICKY;
         }
+        diagnostic("vpn_started");
         tasks.repeat(this::cycle);
         if (overlayRequested) showOverlay();
         return START_NOT_STICKY;
@@ -447,12 +490,22 @@ public final class TunnelService extends VpnService {
     private synchronized KcpTunnel kcp() { return kcp; }
     private void open(DeviceClient.Route next) throws Exception {
         if (!currentConnection()) return;
+        if (diagnostics!=null) {
+            diagnostics.bindLease(next.kcpLease);
+            diagnostic("lease_acquired","probe_ready",next.nodeProbe!=null && next.nodeProbe.optBoolean("ready"));
+        }
         if(growthSession!=null)growthSession.pause();
         probes.reset();
         synchronized (this) {
             if (!currentConnection()) return;
             if (kcp!=null) { kcp.close(); kcp=null; }
-            kcp = new KcpTunnel(this,next,games,warmedCellular,tasks,this::reportIngress);
+            kcp = new KcpTunnel(this,next,games,warmedCellular,tasks,new KcpTunnel.IngressObserver() {
+                @Override public void report(DeviceClient.Route route,DeviceClient.Endpoint entry,String address,Network network,boolean ok,long rtt) {
+                    reportIngress(route,entry,address,network,ok,rtt);
+                }
+                @Override public ConnectionDiagnostics.Trace diagnostics() { return diagnostics; }
+            });
+            probes.setDiagnosticTunnel(kcp);
             warmedCellular = null;
             kcpWasReady = false;
             warmupStarted = false;
@@ -467,7 +520,8 @@ public final class TunnelService extends VpnService {
         if (!currentConnection()) return;
         try {
             // Check again in the service; game removal must never result in an empty inclusion list.
-            if (game == null || !game.installed(this)) throw new IllegalStateException("未检测到国际服");
+            if (game == null || !game.installed(this))
+                throw new KcpUnavailable("连接失败：请检查设备授权、游戏安装及节点 UDP 入口","game_missing");
             long now = SystemClock.elapsedRealtime();
             consumeLeaseResult(now);
             if (!currentConnection()) return;
@@ -482,30 +536,31 @@ public final class TunnelService extends VpnService {
             }
             if (route == null) {
                 if (!leaseInFlight && (releaseWaitAt==0 ? now-startedAt>=INITIAL_TIMEOUT_MS : now-releaseWaitAt>=12000))
-                    throw new KcpUnavailable(getString(R.string.network_start_unavailable));
+                    throw new KcpUnavailable(getString(R.string.network_start_unavailable),"lease_unavailable");
                 return;
             }
-            if (System.currentTimeMillis() >= route.expiresAt) throw new KcpUnavailable("连接授权已到期");
+            if (System.currentTimeMillis() >= route.expiresAt) throw new KcpUnavailable("连接授权已到期","lease_expired");
             if (!noticeInFlight && now>=nextNoticeAt && NetworkPaths.underlying(this)!=null) {
                 nextNoticeAt=now+MAINTENANCE_CHECK_MS;
                 requestMaintenance(route);
             }
             KcpTunnel current = kcp();
             if (current == null || current.closed())
-                throw new KcpUnavailable("本机 VPN 隧道已关闭，请重新连接");
+                throw new KcpUnavailable("本机 VPN 隧道已关闭，请重新连接","tunnel_closed");
             boolean healthy=current.ready();
+            boolean pathChanged=healthy && current.recordActivePath();
             if (!kcpWasReady) {
                 if (initialPathAt < 0) initialPathAt = now;
                 if (pathRetried) healthy = healthy && current.initialPathReady();
                 if (!warmupStarted && healthy) {
                     warmupStarted=true;
-                    probes.startWarmup(route,now);
+                    probes.startWarmup(route,now,pathRetried?2:1);
                     publish(Phase.WARMING_UP,"正在检测出口 IP 与通道稳定度...");
                 }
                 if (warmupStarted) {
                     TunnelWarmup.Result result=probes.readiness(now,healthy);
                     if (result==TunnelWarmup.Result.FAILED) {
-                        retryInitialPath(current, now, "通道预热未通过");
+                        retryInitialPath(current, now, "通道预热未通过",probes.diagnosticReason(healthy),healthy);
                         return;
                     }
                     if (result==TunnelWarmup.Result.READY) {
@@ -513,8 +568,12 @@ public final class TunnelService extends VpnService {
                         startupNotice=0;
                         networkStatus=current.networkStatus(now);
                         startedAt=now; // Game time starts at readiness, on the monotonic clock.
+                        probes.reportWarmup("ready",healthy);
+                        diagnostic("connected");
                         probes.finishWarmup();
                         current.markConnected(now);
+                        monitoredTunnel=current;
+                        if (diagnostics!=null && !diagnostics.device.isEmpty()) usage=new UsageDiagnostics(diagnostics);
                         synchronized (TunnelService.class) {
                             if (currentConnection()) autoLaunchPending=StartupSettings.autoLaunchGame(this);
                         }
@@ -522,7 +581,7 @@ public final class TunnelService extends VpnService {
                         if (overlayRequested) showOverlay();
                     }
                 } else if (now - initialPathAt >= INITIAL_TIMEOUT_MS) {
-                    retryInitialPath(current, now, "加速入口未响应");
+                    retryInitialPath(current, now, "加速入口未响应","entry_timeout",healthy);
                 } else {
                     if (now-initialPathAt>=KcpTunnel.Phoenix.FIRST_HANDSHAKE_MS && startupNotice==0)
                         startupNotice=R.string.network_start_checking;
@@ -538,21 +597,62 @@ public final class TunnelService extends VpnService {
                     publish(Phase.CONNECTED,current.connectionDescription());
                 }
             }
+            if (kcpWasReady) observeUsage(current,now,healthy,pathChanged);
         } catch (Exception error) {
             probes.reset();
             requestStop(error instanceof DeviceClient.UnsupportedGame || error instanceof AccountClient.Error
                     || error instanceof DeviceClient.UnsupportedTransport
                     || error instanceof KcpUnavailable ? error.getMessage()
-                    : "连接失败：请检查设备授权、游戏安装及节点 UDP 入口");
+                     : "连接失败：请检查设备授权、游戏安装及节点 UDP 入口",diagnosticReason(error));
         }
     }
-    private void retryInitialPath(KcpTunnel current, long now, String reason) throws KcpUnavailable {
+    private void observeUsage(KcpTunnel current,long now,boolean healthy,boolean pathChanged) {
+        UsageDiagnostics observer=usage;
+        if (observer==null || (!pathChanged && !observer.due(now,healthy)) || !samplingUsage.compareAndSet(false,true)) return;
+        // Serialize at most one optional telemetry read, away from the service tick and path workers.
+        tasks.execute(() -> {
+            try {
+                if (!currentConnection() || current!=kcp()) return;
+                var frame=current.usageFrame(SystemClock.elapsedRealtime(),healthy);
+                if (frame!=null && currentConnection() && observer==usage) {
+                    var probe=probes.usageProbe();
+                    observer.observe(frame,probe);
+                    current.observeBusiness(frame,probe);
+                }
+            } catch (RuntimeException | LinkageError ignored) {
+                // Missing diagnostics must not stop the VPN or alter recovery.
+            } finally { samplingUsage.set(false); }
+        });
+    }
+    /** Last observed round only. This message must not infer carrier, server or return-path blame. */
+    static String warmupHint(String code) {
+        return switch (code==null?"":code) {
+            case "probe_not_ready" -> "本轮未取得就绪的探测参数";
+            case "probe_submit_failed" -> "手机未能发出本轮探测";
+            case "probe_no_reply" -> "本轮等待期间未收到探测回包";
+            case "probe_invalid" -> "收到探测回包，但校验未通过";
+            case "probe_unstable" -> "已收到有效回包，尚未达到预热条件";
+            case "probe_receive_failed" -> "手机接收探测回包时出错";
+            case "path_unhealthy" -> "预热时通道连接中断";
+            case "tunnel_not_found" -> "本轮未找到可用的 VPN 网络";
+            case "probe_socket_error" -> "手机未能建立探测通道";
+            default -> "";
+        };
+    }
+    private void retryInitialPath(KcpTunnel current, long now, String reason, String failureCode, boolean healthy) throws KcpUnavailable {
         if (pathRetried || !current.retryInitialPath()) {
+            if (warmupStarted) probes.reportWarmup("failed",healthy);
+            else diagnostic("entry_result","round",pathRetried?2:1,"outcome","failed","reason",failureCode);
             int result = NetworkPaths.underlying(this) == null
                     ? R.string.network_start_unavailable : NetworkPaths.hasValidatedPhysicalNetwork(this)
                     ? R.string.network_start_routes_unavailable : R.string.network_start_unvalidated;
-            throw new KcpUnavailable(reason + "。"+getString(result));
+            String hint=warmupStarted?warmupHint(failureCode):"";
+            String advice=hint.isEmpty()?getString(result):hint+"。"+
+                    (result==R.string.network_start_routes_unavailable?"请重试或更换线路":getString(result));
+            throw new KcpUnavailable(reason+"。"+advice,failureCode);
         }
+        if (warmupStarted) probes.reportWarmup("retry",healthy);
+        else diagnostic("entry_result","round",1,"outcome","retry","reason",failureCode);
         pathRetried=true;
         initialPathAt=now;
         warmupStarted=false;
@@ -644,6 +744,7 @@ public final class TunnelService extends VpnService {
         leaseInFlight = true;
         boolean renewing = route != null;
         if (!renewing) {
+            diagnostic("lease_requested","network",ConnectionDiagnostics.networkName(this,network));
             initialLeaseNetwork = network;
             startupNotice = controlRetried ? R.string.network_start_retry : 0;
             publish(Phase.CONNECTING,"正在建立加速通道...");
@@ -680,7 +781,7 @@ public final class TunnelService extends VpnService {
             if (result.error instanceof java.io.IOException
                     && !(result.error instanceof javax.net.ssl.SSLHandshakeException)
                     && !(result.error instanceof javax.net.ssl.SSLPeerUnverifiedException)) {
-                if (controlRetried) throw new KcpUnavailable(getString(R.string.network_start_platform_unavailable));
+                if (controlRetried) throw new KcpUnavailable(getString(R.string.network_start_platform_unavailable),"lease_unavailable");
                 controlRetried = true;
                 nextLeaseAt = now + 800;
                 startupNotice = R.string.network_start_checking;
@@ -778,7 +879,22 @@ public final class TunnelService extends VpnService {
         FloatingOverlayManager current=overlay;
         if (current!=null) current.refresh();
     }
-    private void requestStop(String reason) {
+    private void diagnostic(String code,Object... fields) {
+        if (diagnostics!=null) diagnostics.record(code,ConnectionDiagnostics.fields(fields));
+    }
+    private String diagnosticReason(Exception error) {
+        if (error instanceof KcpUnavailable unavailable) return unavailable.diagnosticReason;
+        if (error instanceof AccountClient.Error account) {
+            return account.code.isEmpty() ? "lease_error" : account.code;
+        }
+        if (route!=null) return "tunnel_closed";
+        return diagnostics==null ? "lease_unavailable" : diagnostics.startupFailure();
+    }
+    private void requestStop(String reason) { requestStop(reason,null); }
+    private void requestStop(String reason,String diagnosticReason) {
+        requestStop(reason,diagnosticReason,"vpn_start_failed".equals(diagnosticReason)?"tun":null);
+    }
+    private void requestStop(String reason,String diagnosticReason,String stage) {
         synchronized (TunnelService.class) {
             if (stopping) return;
             stopping = true;
@@ -787,6 +903,20 @@ public final class TunnelService extends VpnService {
             if (snapshot.generation==generation && snapshot.active())
                 snapshot=new Snapshot(Phase.STOPPING,"正在停止连接",snapshot.gameId,generation);
         }
+        KcpTunnel observed=monitoredTunnel;
+        monitoredTunnel=null;
+        if (observed!=null) try { observed.endMonitoring(SystemClock.elapsedRealtime()); }
+        catch (RuntimeException | LinkageError ignored) { /* Optional journal. */ }
+        UsageDiagnostics observer=usage;
+        if (observer!=null) {
+            usage=null;
+            try { observer.finish(SystemClock.elapsedRealtime(),diagnosticReason!=null || reason!=null); }
+            catch (RuntimeException ignored) { /* Never block teardown on monitoring. */ }
+        }
+        if (diagnosticReason!=null || reason!=null)
+            diagnostic(kcpWasReady ? "dropped" : "failed","reason",diagnosticReason==null ? "tunnel_closed" : diagnosticReason,
+                    "stage",stage);
+        else diagnostic(kcpWasReady ? "disconnected" : "cancelled","reason","manual_stop");
         overlayHandler.post(() -> { if (overlay!=null) overlay.close(); });
         // Abort blocking probe I/O now, before any queued native/remote teardown.
         if (probes!=null) probes.close();
@@ -820,8 +950,8 @@ public final class TunnelService extends VpnService {
         synchronized (TunnelService.class) {
             if (instance==this) instance=null;
             if (snapshot.generation==generation && snapshot.active())
-                snapshot=new Snapshot(failure==null?Phase.IDLE:Phase.FAILED,
-                        failure==null?"尚未连接":failure,null,generation);
+                snapshot=failure==null ? new Snapshot(Phase.IDLE,"尚未连接",null,generation)
+                        : new Snapshot(Phase.FAILED,failure,game==null?null:game.id,generation);
             GameCatalog.Game next=reconnectGame;
             reconnectGame=null;
             if (next!=null && failure==null && snapshot.generation==generation && !snapshot.active())
@@ -833,7 +963,7 @@ public final class TunnelService extends VpnService {
         if (overlay!=null) overlay.close();
         super.onDestroy();
         if (localClosed) finishStop();
-        else if (started) requestStop(null);
+        else if (started) requestStop(null,"tunnel_closed");
         else {
             tasks.close();
             if (probes!=null) probes.close();

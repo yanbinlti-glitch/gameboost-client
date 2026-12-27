@@ -26,6 +26,7 @@ import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
 import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.shadows.ShadowNetwork;
+import org.robolectric.util.ReflectionHelpers;
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 import java.time.Duration;
@@ -36,6 +37,9 @@ import java.time.Duration;
 public final class ForwardingUiTest {
     @org.junit.Before public void cleanState() throws Exception {
         setStatus(TunnelService.Phase.IDLE,null);
+        // Each scenario opts in to its own device and account. Robolectric
+        // can retain the process-wide cache between methods in this class.
+        ReflectionHelpers.setStaticField(AccountClient.class,"cached",new org.json.JSONObject());
         RuntimeEnvironment.getApplication().getSharedPreferences("prototype",0).edit().clear().commit();
         StartupSettings.preferences(RuntimeEnvironment.getApplication()).edit()
                 .putBoolean("overlay_permission_asked",true).commit();
@@ -554,10 +558,65 @@ public final class ForwardingUiTest {
     @Test public void missingGameNeverStartsVpnAndGivesClearMessage() {
         try (ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity activity=controller.get();
+            assertTrue(AccountClient.diagnosticDevice(activity).isEmpty());
             activity.getWindow().getDecorView().findViewWithTag("home_power").performClick();
             Dialog dialog=ShadowDialog.getLatestDialog();
             assertNotNull(dialog); assertTrue(allText(dialog.getWindow().getDecorView()).contains("未检测到国际服"));
+            assertNull(dialog.getWindow().getDecorView().findViewWithTag("copy_diagnostic"));
             assertNull(shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        }
+    }
+
+    @Test public void failuresKeepHomeAndDialogsFreeOfCodesButRecordEachAttemptInLogs() throws Exception {
+        String device="1".repeat(32);
+        LocalOperationLog.clear();
+        Object previous=ReflectionHelpers.getStaticField(AccountClient.class,"cached");
+        ReflectionHelpers.setStaticField(ConnectionDiagnostics.class,"inFlight",true);
+        java.util.concurrent.ExecutorService storage=ReflectionHelpers.getStaticField(ConnectionDiagnostics.class,"STORAGE");
+        try (var host=Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity activity=host.get();
+            ReflectionHelpers.setStaticField(AccountClient.class,"cached",new org.json.JSONObject()
+                    .put("account",new org.json.JSONObject()).put("account_device_id",device));
+            ReflectionHelpers.setStaticField(TunnelService.class,"snapshot",
+                    new TunnelService.Snapshot(TunnelService.Phase.FAILED,
+                            "通道预热未通过。"+activity.getString(R.string.network_start_routes_unavailable),"coc",91));
+            refresh(activity);
+            View decor=activity.getWindow().getDecorView();
+            assertTrue(allText(decor).contains("通道预热未通过"));
+            assertFalse(allText(decor).contains("诊断编号"));
+            assertNull(decor.findViewWithTag("copy_diagnostic"));
+            decor.findViewWithTag("home_power").performClick();
+            assertEquals(TunnelService.Phase.IDLE,TunnelService.status().phase);
+            Dialog missing=ShadowDialog.getLatestDialog();
+            String first=LocalOperationLog.snapshotFor(device).get(0).diagnostic;
+            assertTrue(first.matches("GB-[0-9a-f]{24}"));
+            String missingText=allText(missing.getWindow().getDecorView());
+            assertTrue(missingText.contains("未检测到国际服"));
+            assertFalse(missingText.contains(first));
+            assertFalse(missingText.contains("诊断编号"));
+            missing.dismiss();
+            ConnectionDiagnostics.Trace pending=ConnectionDiagnostics.begin(activity);
+            ReflectionHelpers.setField(activity,"pendingDiagnostics",pending);
+            ReflectionHelpers.setField(activity,"pendingGameId","coc");
+            activity.onActivityResult(101,android.app.Activity.RESULT_CANCELED,null);
+            Dialog denied=ShadowDialog.getLatestDialog();
+            String warning=allText(denied.getWindow().getDecorView());
+            assertTrue(warning.contains("VPN 授权未通过"));
+            assertFalse(warning.contains("诊断编号"));
+            assertFalse(warning.contains(pending.diagnosticId()));
+            assertFalse(allText(decor).contains(first));
+            var rows=LocalOperationLog.snapshotFor(device);
+            assertEquals(pending.diagnosticId(),rows.get(0).diagnostic);
+            assertEquals("VPN 授权未通过",rows.get(0).message);
+            assertNotEquals(first,rows.get(0).diagnostic);
+            assertEquals(first,rows.get(1).diagnostic);
+            denied.dismiss();
+        } finally {
+            storage.submit(()->{}).get(3,java.util.concurrent.TimeUnit.SECONDS);
+            ReflectionHelpers.setStaticField(AccountClient.class,"cached",previous);
+            ReflectionHelpers.setStaticField(ConnectionDiagnostics.class,"inFlight",false);
+            RuntimeEnvironment.getApplication().getSharedPreferences("connection_diagnostics",0).edit().clear().commit();
+            LocalOperationLog.clear();
         }
     }
     @Test public void routeCardOpensIndependentSelectionPage() {

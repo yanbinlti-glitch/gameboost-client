@@ -45,6 +45,7 @@ public final class AccountActivity extends ClientActivity{
     private boolean requestingAuthCode;
     private AlertDialog authCodeSentDialog;
     private boolean codeSentNoticePending;
+    private OverlayPermissionGuide overlayGuide;
     private final android.os.Handler authCodeHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable authCodeTick=this::refreshAuthCodeSend;
     @Override public void onCreate(Bundle state){
@@ -172,7 +173,10 @@ public final class AccountActivity extends ClientActivity{
         if(authSubmit!=null){authSubmit.setEnabled(true);authSubmit.setText(authButtonText);}
     }
     @Override protected void onPause(){authCodeHandler.removeCallbacks(authCodeTick);super.onPause();}
-    @Override protected void onDestroy(){dismissCodeSentNotice();authCodeHandler.removeCallbacks(authCodeTick);if(orderTimeline!=null)orderTimeline.close();clearAuthProgress();super.onDestroy();}
+    @Override protected void onDestroy(){
+        if(overlayGuide!=null)overlayGuide.close();
+        dismissCodeSentNotice();authCodeHandler.removeCallbacks(authCodeTick);if(orderTimeline!=null)orderTimeline.close();clearAuthProgress();super.onDestroy();
+    }
     private void authenticationComplete(){
         clearAuthProgress();setResult(RESULT_OK);
         if(getIntent().getBooleanExtra("navigation_child",false)||"profile".equals(entry)||"login".equals(entry)||"register".equals(entry)||"reset".equals(entry)){
@@ -481,9 +485,21 @@ public final class AccountActivity extends ClientActivity{
         startupToggle(group,"自动启动游戏","加速就绪后自动打开当前游戏。关闭后可手动点击「打开游戏」。",
                 "auto_launch_game_switch",StartupSettings.autoLaunchGame(this),checked -> StartupSettings.setAutoLaunchGame(this,checked));
         line(group);
+        startupToggle(group,getString(R.string.startup_floating_overlay),getString(R.string.startup_floating_overlay_hint),
+                "floating_overlay_switch",StartupSettings.floatingOverlay(this),this::setFloatingOverlay);
+        line(group);
         startupToggle(group,getString(R.string.startup_google_billing),getString(R.string.startup_google_billing_hint),
                 "google_billing_switch",StartupSettings.googleBilling(this),checked -> TunnelService.setGoogleBillingEnabled(this,checked));
         content.addView(group);
+    }
+
+    private void setFloatingOverlay(boolean enabled){
+        StartupSettings.setFloatingOverlay(this,enabled);
+        if(overlayGuide!=null){overlayGuide.close();overlayGuide=null;}
+        if(enabled){
+            overlayGuide=new OverlayPermissionGuide(this,true,() -> overlayGuide=null);
+            overlayGuide.start();
+        }
     }
 
     private void startupToggle(LinearLayout group,String title,String description,String tag,boolean enabled,
@@ -582,6 +598,11 @@ public final class AccountActivity extends ClientActivity{
     private void avatarAccessError(){new PaletteDialogBuilder(this).setTitle("无法访问照片").setMessage("请重新打开系统相册，选择并授权要使用的照片。").setPositiveButton("知道了",null).show();}
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==OverlayPermissionGuide.OVERLAY_REQUEST){
+            if(overlayGuide!=null)overlayGuide.result(request);
+            else TunnelService.refreshOverlay();
+            return;
+        }
         if(request==EDIT_DEVICE_NAME){if(result==RESULT_OK&&currentList!=null&&ownsList(currentList,listOwner)){renderDevices(currentList,AccountClient.state(this).optJSONObject("account_profile"));}return;}
         if(request==OPEN_SUBPAGE){
             if(result==RETURN_TO_LOGIN){String notice=data==null?"":data.getStringExtra("auth_notice");if("login".equals(mode)){if(notice!=null&&!notice.isEmpty())showAuthError(notice);}else returnToLogin(notice==null?"":notice);}

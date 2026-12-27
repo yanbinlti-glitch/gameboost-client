@@ -15,6 +15,8 @@
     <string name="overlay_end_game">结束游戏</string>
     <string name="overlay_end_confirm">再次点击确认结束</string>
     <string name="overlay_duration">连接时长</string>
+    <string name="startup_floating_overlay">游戏悬浮窗（推荐开启）</string>
+    <string name="startup_floating_overlay_hint">在游戏内查看加速状态、切换已加入的游戏。显示悬浮窗需要系统授权。</string>
     <string name="startup_google_billing">获取谷歌商店数据</string>
     <string name="startup_google_billing_hint">仅用于游戏内购与登录，禁止应用下载</string>
     <string name="overlay_maintenance_title">节点即将维护</string>
@@ -34,6 +36,8 @@
     <string name="overlay_switch_game">切换游戏</string>
     <string name="overlay_status_tab">加速状态</string>
     <string name="network_detect">检测网络</string>
+    <string name="overlay_mark_game">记录掉线</string>
+    <string name="overlay_game_marked">已记录</string>
     <string name="overlay_current_network">当前网络</string>
     <string name="overlay_current_network_action">当前网络，点击检测网络</string>
     <string name="overlay_network_unknown">暂无可用通道</string>

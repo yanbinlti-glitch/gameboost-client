@@ -4,6 +4,16 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class TunnelWarmupTest {
+    @Test public void diagnosticProbeTagMatchesTheNodeAcrossRequestAndReply() {
+        byte[] request=new byte[128];
+        System.arraycopy(new byte[]{'G','B','Q','2'},0,request,0,4);
+        byte[] reply=request.clone();
+        reply[2]='R';
+        assertEquals("7b8ec8dd836b564f",ConnectionDiagnostics.probeTag(request));
+        assertEquals(ConnectionDiagnostics.probeTag(request),ConnectionDiagnostics.probeTag(reply));
+        reply[12]=1;
+        assertNotEquals(ConnectionDiagnostics.probeTag(request),ConnectionDiagnostics.probeTag(reply));
+    }
     private TunnelWarmup stable(long start) {
         TunnelWarmup gate=new TunnelWarmup(start);
         gate.sample(start+100,100); gate.sample(start+1300,110); gate.sample(start+2500,105);

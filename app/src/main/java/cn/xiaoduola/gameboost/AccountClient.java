@@ -54,6 +54,7 @@ final class AccountClient {
                 :(HttpURLConnection)network.openConnection(url,java.net.Proxy.NO_PROXY);
         boolean connecting=path.equals("/api/customer/connect");
         boolean cleanup=path.equals("/api/customer/disconnect")||path.equals("/api/customer/connection-status")
+                ||path.equals("/api/customer/connection-events")||path.equals("/api/customer/capabilities")
                 ||path.equals(DeviceClient.INGRESS_REPORT)||path.startsWith("/api/customer/lease-status?");
         http.setConnectTimeout(connecting?4000:cleanup?2000:10000);
         http.setReadTimeout(connecting?6000:cleanup?2500:15000);
@@ -408,6 +409,37 @@ final class AccountClient {
         if(account==null||!ownsLeaseAttempt(store,attempt))return;
         try{raw(context,"/api/customer/connection-status",data("generation",attempt,
                 "phase","connected"),account.getString("access_token"));}catch(Exception ignored){}
+    }
+    static String diagnosticDevice(Context context) {
+        JSONObject store=state(context);
+        return store.optJSONObject("account")==null ? "" : store.optString("account_device_id");
+    }
+    static JSONObject monitorCapabilities(Context context)throws Exception {
+        return raw(context,"/api/customer/capabilities",null,null);
+    }
+    static JSONObject shareDiagnostic(Context context,String email,String device,String code,int seq,String request)throws Exception {
+        synchronized(REQUEST_LOCK){
+            if(device.isEmpty() || !device.equals(diagnosticDevice(context)))
+                throw new Error(401,"设备已变更，请重新打开客服");
+            try {
+                return callForAccount(context,email,"/api/customer/support/diagnostic",
+                        data("diagnostic_code",code,"event_seq",seq,"request_id",request));
+            } catch(Error e) {
+                if(e.status==409) {
+                    if("ambiguous_diagnostic".equals(e.code))
+                        throw new Error(409,"此编号有多条异常，请选择具体记录，或提供编号和时间");
+                    ConnectionDiagnostics.resume(context);
+                    throw new Error(409,"异常记录尚未同步或已过期，请联网后重新选择");
+                }
+                if(e.status==404)throw new Error(404,"客服暂不支持诊断卡片，请在设置的日志与诊断中复制编号");
+                throw e;
+            }
+        }
+    }
+    static JSONObject uploadDiagnostics(Context context,String device,JSONArray events)throws Exception {
+        JSONObject store=state(context), account=store.optJSONObject("account");
+        if(account==null || !device.equals(store.optString("account_device_id"))) return null;
+        return raw(context,"/api/customer/connection-events",data("events",events),account.getString("access_token"));
     }
     static void prepareNewDevice(Context context)throws Exception{synchronized(REQUEST_LOCK){
         JSONObject store=state(context);
