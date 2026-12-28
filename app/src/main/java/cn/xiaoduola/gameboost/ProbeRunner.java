@@ -85,7 +85,7 @@ final class ProbeRunner implements AutoCloseable {
         try { tick(epoch); }
         finally {
             synchronized (this) {
-                if (!closed && connected && generation==epoch) {
+                if (!closed && connected && generation==epoch && !pastDeadline()) {
                     // Reschedule the remaining time to the same deadline. An
                     // early wake must not skip another entire sampling interval.
                     long delay=Math.max(1,nextAt-SystemClock.elapsedRealtime());
@@ -110,7 +110,7 @@ final class ProbeRunner implements AutoCloseable {
         nextTask=executor.schedule(() -> cycle(epoch),0,TimeUnit.MILLISECONDS);
     }
     synchronized TunnelWarmup.Result readiness(long now,boolean healthy) {
-        return closed || warmup==null ? TunnelWarmup.Result.FAILED : warmup.check(now,healthy,isIpv4(exit));
+        return closed || warmup==null ? TunnelWarmup.Result.FAILED : warmup.check(Math.max(now,SystemClock.elapsedRealtime()),healthy,isIpv4(exit));
     }
     synchronized void finishWarmup() { warming=false; usageProbe=null; }
     synchronized String diagnosticReason(boolean healthy) {
@@ -164,9 +164,13 @@ final class ProbeRunner implements AutoCloseable {
         refreshExit=false; snapshot=empty("等待连接");
     }
     private synchronized void publish(long epoch, ProbeStats.Result result) {
-        if (!closed && connected && generation==epoch) {
+        if (!closed && connected && generation==epoch && !pastDeadline()) {
             latest=result; snapshot=new Snapshot(result,exit);
         }
+    }
+    // Called under the runner lock. A reset invalidates both UDP and HTTP work.
+    private boolean pastDeadline() {
+        return warming && warmup!=null && warmup.expired(SystemClock.elapsedRealtime());
     }
     private void tick(long epoch) {
         long now=SystemClock.elapsedRealtime();
@@ -179,6 +183,7 @@ final class ProbeRunner implements AutoCloseable {
         if (now<nextAt) return;
         synchronized (this) {
             if (closed || generation!=epoch || !connected) return;
+            if (pastDeadline()) return;
             nextAt=now+(warming?TunnelWarmup.INTERVAL_MS:ProbeStats.INTERVAL_MS);
         }
         Network network=NetworkPaths.tunnel(context,current.address);
@@ -235,6 +240,9 @@ final class ProbeRunner implements AutoCloseable {
                     stage="connect";
                     socket.connect(InetAddress.getByName(current.nodeProbe.getString("address")),current.nodeProbe.getInt("port"));
                     stage="send";
+                    synchronized (this) {
+                        if (closed || generation!=epoch || !connected || pastDeadline()) return;
+                    }
                     start=SystemClock.elapsedRealtimeNanos();
                     socket.send(new DatagramPacket(packet,packet.length)); sent=true;
                     long budget=2000;
@@ -279,9 +287,11 @@ final class ProbeRunner implements AutoCloseable {
                     if (!(error instanceof java.net.SocketTimeoutException)) receiveIssue="probe_receive_failed";
                 }
                 finally { synchronized (this) { if (generation==epoch) activeSocket=null; } }
-                stats.add(sequence,start/1000000,rtt);
+
                 synchronized (this) {
                     if (closed || generation!=epoch || !connected) return;
+                    if (pastDeadline()) return;
+                    stats.add(sequence,start/1000000,rtt);
                     result=stats.result(SystemClock.elapsedRealtime());
                     publish(epoch,result);
                     if (warmup!=null) warmup.sample(SystemClock.elapsedRealtime(),rtt);
@@ -325,7 +335,7 @@ final class ProbeRunner implements AutoCloseable {
         }
     }
     private synchronized void startExit(long epoch,DeviceClient.Route current,Network network,long now) {
-        if (closed || generation!=epoch || !connected || exitInFlight
+        if (closed || generation!=epoch || !connected || pastDeadline() || exitInFlight
                 || (lastExit!=0 && now-lastExit<(isIpv4(exit)?300000:5000) && !refreshExit)) return;
         refreshExit=false; lastExit=now; exit="检测中"; exitInFlight=true;
         long request=++exitRequest;
@@ -336,7 +346,7 @@ final class ProbeRunner implements AutoCloseable {
                         new URI(current.exitProbe.getString("url")),current.exitProbe.getString("token"));
             } catch (Exception error) { value="检测失败"; }
             synchronized (this) {
-                if (closed || generation!=epoch || request!=exitRequest || !connected || !network.equals(previous)) return;
+                if (closed || generation!=epoch || request!=exitRequest || !connected || pastDeadline() || !network.equals(previous)) return;
                 exit=value; exitInFlight=false; snapshot=new Snapshot(latest,exit);
             }
         });

@@ -11,8 +11,10 @@ final class TunnelWarmup {
     private long lastSuccess;
     private boolean cancelled;
     TunnelWarmup(long now) { startedAt=now; }
+    // Exclusive deadline for both sample admission and the final readiness decision.
+    boolean expired(long now) { return now-startedAt>=HARD_LIMIT_MS; }
     void sample(long now,double rtt) {
-        if (cancelled) return;
+        if (cancelled || expired(now)) return;
         if (rtt<0) consecutive=0;
         else {
             if (consecutive>0 && now-lastSuccess>FRESH_MS) consecutive=0;
@@ -25,10 +27,10 @@ final class TunnelWarmup {
     int consecutiveSamples() { return consecutive; }
     boolean sampleFresh(long now) { return consecutive>0 && now-lastSuccess<=FRESH_MS; }
     Result check(long now,boolean healthy,boolean exitReady) {
-        if (cancelled) return Result.FAILED;
+        if (cancelled || expired(now)) return Result.FAILED;
         if (!healthy) unstable();
         boolean stable=healthy && consecutive>=3 && now-lastSuccess<=FRESH_MS;
         if (stable && (exitReady || now-startedAt>=LIMIT_MS)) return Result.READY;
-        return now-startedAt>=HARD_LIMIT_MS?Result.FAILED:Result.WAIT;
+        return Result.WAIT;
     }
 }

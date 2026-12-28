@@ -72,4 +72,20 @@ public final class TunnelWarmupTest {
         for (String value:new String[]{"检测中","未检测","256.1.1.1","1.2.3.4.evil","::1",""})
             assertFalse(value,ProbeRunner.isIpv4(value));
     }
+    @Test public void deadlineIsExclusiveEvenForLatePollingAndLateSamples() {
+        for (long at:new long[]{9999,10000,10001}) {
+            TunnelWarmup gate=new TunnelWarmup(0);
+            gate.sample(7600,10); gate.sample(8800,10); gate.sample(at,10);
+            assertEquals(at<10000?3:2,gate.consecutiveSamples());
+            assertEquals(at<10000?TunnelWarmup.Result.READY:TunnelWarmup.Result.FAILED,gate.check(at,true,true));
+            assertEquals(TunnelWarmup.Result.FAILED,gate.check(10050,true,true));
+        }
+    }
+    @Test public void oneValidOutOfFiveIsInsufficient() {
+        TunnelWarmup gate=new TunnelWarmup(0);
+        gate.sample(500,10);
+        for (int i=1;i<=4;i++) gate.sample(500+i*2200,-1);
+        assertEquals(0,gate.consecutiveSamples());
+        assertEquals(TunnelWarmup.Result.FAILED,gate.check(10000,true,false));
+    }
 }

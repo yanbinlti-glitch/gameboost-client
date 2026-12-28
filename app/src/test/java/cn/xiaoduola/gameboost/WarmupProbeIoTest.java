@@ -100,6 +100,7 @@ public final class WarmupProbeIoTest {
                     observedTags.put(sequence,ConnectionDiagnostics.probeTag(
                             java.util.Arrays.copyOf(packetData,packet.getLength())));
                     String mode=replyMode;
+                    if ("cross_deadline".equals(mode)) ShadowSystemClock.advanceBy(Duration.ofMillis(100));
                     if ("silent".equals(mode)) continue;
                     packetData[2]='R';
                     if ("length".equals(mode)) packet.setLength(127);
@@ -385,5 +386,29 @@ public final class WarmupProbeIoTest {
         assertTrue(ReflectionHelpers.<ExecutorService>getField(probes,"exitExecutor").awaitTermination(2,TimeUnit.SECONDS));
         assertEquals("未检测",ProbeRunner.status().exit);
         assertEquals(TunnelWarmup.Result.FAILED,probes.readiness(start+4000,true));
+    }
+    @Test public void deadlineStopsNewProbesBeforeBinding() {
+        sampleAfter(7750); sampleAfter(1100);
+        assertEquals(3,bound);
+        sampleAfter(1150);
+        assertEquals(3,bound);
+        assertEquals(TunnelWarmup.Result.FAILED,probes.readiness(SystemClock.elapsedRealtime(),true));
+    }
+    @Test public void replyCrossingDeadlineCannotCount() {
+        sampleAfter(7750); sampleAfter(1100);
+        replyMode="cross_deadline";
+        sampleAfter(1100);
+        assertEquals(4,bound);
+        assertEquals(2,ReflectionHelpers.<TunnelWarmup>getField(probes,"warmup").consecutiveSamples());
+        assertEquals(TunnelWarmup.Result.FAILED,probes.readiness(SystemClock.elapsedRealtime(),true));
+    }
+    @Test public void staleTickCannotEnterReplacementRound() throws Exception {
+        long old=ReflectionHelpers.getField(probes,"generation");
+        round(2,"valid");
+        int before=bound;
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1100));
+        ReflectionHelpers.callInstanceMethod(probes,"tick",ReflectionHelpers.ClassParameter.from(long.class,old));
+        assertEquals(before,bound);
+        assertEquals(1,ReflectionHelpers.<TunnelWarmup>getField(probes,"warmup").consecutiveSamples());
     }
 }
