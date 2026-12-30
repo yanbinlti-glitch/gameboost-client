@@ -22,13 +22,17 @@
 
 ## 下载安装
 
-当前源码版本为 **v2.1.4**，Android 内部版本号为 `186`，包名为 `cn.xiaoduola.gameboost`。公开安装包以发行页为准。
+当前源码版本为 **v2.1.5**，Android 内部版本号为 `187`，包名为 `cn.xiaoduola.gameboost`。公开安装包以发行页为准。
 
 1. 打开 [Android Releases](https://github.com/yanbinlti-glitch/gameboost-client/releases/latest)，在 **Assets** 下载 `GameBoost-v<版本号>-android.apk`。
 2. 安装后登录账号，在「游戏」中选择已安装的国际服。回到「加速」，选择线路、开始加速并授权 Android VPN。
 3. 如需核对下载文件，使用同页的 `SHA256SUMS.txt`。
 
 安装包要求 Android 8.0（API 26）或更高版本，包含 `arm64-v8a`、`armeabi-v7a`、`x86_64` 和 `x86`。公开下载目前提供 Android 版。
+
+## v2.1.5 更新内容
+
+按通道与路径代际统计回巢失败，排除撤销与迟到回调。两处线路列表统一显示维护和入口状态。
 
 ## v2.1.4 更新内容
 

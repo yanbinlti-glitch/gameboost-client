@@ -49,22 +49,26 @@ final class RouteSheet implements AutoCloseable {
         for(int i=0;i<result.length();i++){JSONObject node=result.optJSONObject(i);if(node==null)continue;boolean checked=node.optString("id").equals(AccountClient.selected(host));boolean locked=node.optBoolean("locked");
             if (checked) AccountClient.refreshSelectedRouteName(host, node);
             DeviceClient.RouteLoad load=DeviceClient.RouteLoad.of(node);
-            boolean usable=node.optBoolean("usable")&&!DeviceClient.ingressBlocked(node)&&load!=DeviceClient.RouteLoad.FULL;
+            String noticeText=DeviceClient.routeNotice(node);boolean usable=noticeText.isEmpty();
             LinearLayout row=new LinearLayout(host);row.setTag("sheet_route:"+node.optString("id"));row.setSelected(checked);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(12),dp(12),dp(12),dp(12));row.setMinimumHeight(dp(66));row.setBackground(checked?GlassStyle.surface(host,16,GlassStyle.SELECTED):GlassStyle.inset(host,16));row.addView(new FlagView(host,node.optString("name")),new LinearLayout.LayoutParams(dp(32),dp(32)));
-            LinearLayout words=new LinearLayout(host);words.setOrientation(LinearLayout.VERTICAL);words.setPadding(dp(10),0,dp(8),0);words.addView(SoftUi.text(host,FlagView.name(node.optString("name")),15,ThemePalette.current().text,true));TextView latency=SoftUi.text(host,locked?"需要会员":!usable?"暂不可用":"延迟待检测",12,ThemePalette.current().muted,false);latency.setPadding(0,dp(4),0,0);if (load!=DeviceClient.RouteLoad.FULL || locked) words.addView(latency);
+            LinearLayout words=new LinearLayout(host);words.setOrientation(LinearLayout.VERTICAL);words.setPadding(dp(10),0,dp(8),0);words.addView(SoftUi.text(host,FlagView.name(node.optString("name")),15,ThemePalette.current().text,true));TextView latency=SoftUi.text(host,usable?"延迟待检测":"已选择",12,ThemePalette.current().muted,false);latency.setPadding(0,dp(4),0,0);if (usable || checked) words.addView(latency);
             row.addView(words,new LinearLayout.LayoutParams(0,-2,1));
-            if (load != DeviceClient.RouteLoad.UNKNOWN) {
+            boolean full="已满".equals(noticeText);
+            if ((usable || full) && load != DeviceClient.RouteLoad.UNKNOWN) {
+                if(full)row.addView(SoftUi.text(host,noticeText,14,ThemePalette.ERROR,false));
                 row.addView(new RouteLoadIcon(host,load),new LinearLayout.LayoutParams(dp(24),dp(20)));
             } else {
-                String mark=locked?"锁定":checked?"✓":usable?"可用":"—";
-                int color=checked?ThemePalette.current().accent:ThemePalette.current().muted;
-                row.addView(SoftUi.text(host,mark,14,color,checked));
+                String mark=usable?(checked?"✓":"可用"):noticeText;
+                int color=usable?ThemePalette.current().accent:
+                    node.optBoolean("maintenance")?ThemePalette.WARNING:
+                    DeviceClient.ingressBlocked(node)?ThemePalette.ERROR:ThemePalette.current().muted;
+                row.addView(SoftUi.text(host,mark,14,color,false));
             }
-            row.setOnClickListener(v->choose(node,result));row.setContentDescription(node.optString("name")+(checked?"，已选择":"")+(load.label==0?"":"，"+host.getString(load.label)));row.setFocusable(true);LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.topMargin=dp(9);rows.addView(row,rp);
+            row.setOnClickListener(v->choose(node,result));row.setContentDescription(node.optString("name")+(checked?"，已选择":"")+(!usable&&!full?"，"+noticeText:load.label==0?"":"，"+host.getString(load.label)));row.setFocusable(true);LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.topMargin=dp(9);rows.addView(row,rp);
             String addr=node.optString("latency_host");Network network=NetworkPaths.underlying(host);if(usable&&!locked&&!addr.isEmpty()&&network!=null)probes.execute(()->{int ms=RouteLatencyProbe.measure(network,addr);host.runOnUiThread(()->{if(valid()&&revision==generation&&network.equals(NetworkPaths.underlying(host)))latency.setText(ms>0?ms+" ms · 可用":"暂无响应");});});
         }
     }
-    private void choose(JSONObject node,JSONArray shown){if(!valid()||shown!=nodes)return;if(DeviceClient.RouteLoad.of(node)==DeviceClient.RouteLoad.FULL){DeviceClient.RouteLoad.warnFull(host);return;}if(node.optBoolean("locked")){host.startActivity(new Intent(host,MembershipActivity.class));close();return;}if(!node.optBoolean("usable")||DeviceClient.ingressBlocked(node)){notice.setText("该线路暂不可用，请选择其他线路");notice.setVisibility(View.VISIBLE);return;}if(node.optString("id").equals(AccountClient.selected(host))){close();return;}
+    private void choose(JSONObject node,JSONArray shown){if(!valid()||shown!=nodes)return;if(node.optBoolean("maintenance")||node.optBoolean("disabled")||node.optBoolean("no_nodes")){notice.setText(DeviceClient.routeNotice(node));notice.setVisibility(View.VISIBLE);return;}if(DeviceClient.RouteLoad.of(node)==DeviceClient.RouteLoad.FULL){DeviceClient.RouteLoad.warnFull(host);return;}if(node.optBoolean("locked")){host.startActivity(new Intent(host,MembershipActivity.class));close();return;}if(!node.optBoolean("usable")||DeviceClient.ingressBlocked(node)){notice.setText("该线路暂不可用，请选择其他线路");notice.setVisibility(View.VISIBLE);return;}if(node.optString("id").equals(AccountClient.selected(host))){close();return;}
         Runnable apply=()->{if(!valid()||shown!=nodes)return;try{if(TunnelService.status().active())TunnelService.disconnect(host);AccountClient.select(host,node);close();selected.run();}catch(Exception e){notice.setText("切换失败，请重试");notice.setVisibility(View.VISIBLE);}};
         if(TunnelService.status().active())new PaletteDialogBuilder(host).setTitle("切换线路？").setMessage("将停止当前加速，切换后可重新连接").setNegativeButton("取消",null).setPositiveButton("停止并切换",(d,w)->apply.run()).show();else apply.run();
     }

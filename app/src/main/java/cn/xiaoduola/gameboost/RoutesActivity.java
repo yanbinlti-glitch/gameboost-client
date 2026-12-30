@@ -202,11 +202,10 @@ public final class RoutesActivity extends ClientActivity {
         TextView title = label(displayName, 19, ThemePalette.current().text, false);
         title.setTag("route_title:" + node.optString("id"));
         names.addView(title);
-        boolean blocked = DeviceClient.ingressBlocked(node);
         DeviceClient.RouteLoad load = DeviceClient.RouteLoad.of(node);
-        boolean locked = node.optBoolean("locked"), usable = node.optBoolean("usable") && !blocked
-                && load != DeviceClient.RouteLoad.FULL;
-        String reason = node.optString("reason", usable ? "可使用" : "暂不可用");
+        String notice=DeviceClient.routeNotice(node);
+        boolean locked=node.optBoolean("locked"), usable=notice.isEmpty();
+        String reason=usable?"可使用":notice;
         String host = usable && !locked && node.opt("latency_host") instanceof String name ? name : "";
         String latencyText = usable && !locked ? (host.isEmpty() ? "暂无测速" : "待测速") : "—";
         TextView delay=label(latencyText,13,usable&&!locked?ThemePalette.current().accent:ThemePalette.current().muted,false);
@@ -214,32 +213,31 @@ public final class RoutesActivity extends ClientActivity {
         delay.setBackground(GlassStyle.pill(this,usable&&!locked?ThemePalette.current().accent:ThemePalette.current().muted));
         delay.setContentDescription("入口延迟，" + latencyText);
         if (!host.isEmpty()) latencyCells.add(new LatencyCell(host, delay));
-        boolean showLoad = load.label != 0;
-        if (showLoad && (blocked || locked)) {
-            gap(names,6);
-            names.addView(label(blocked ? "国内入口异常 / 暂不可用" : "需要会员",12,
-                    ThemePalette.current().muted,false));
-        } else if (load != DeviceClient.RouteLoad.FULL) {
-            gap(names,6);
-            names.addView(delay,new LinearLayout.LayoutParams(-2,-2));
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        gap(names,6);
+        if(!usable){
+            delay.setText(checked?"已选择":"—");
+            delay.setContentDescription(delay.getText());
+            if(!checked)delay.setVisibility(View.GONE);
         }
-        row.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
-        if (showLoad) {
-            LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(24), dp(20));
-            iconParams.setMarginStart(dp(10));
-            row.addView(new RouteLoadIcon(this, load), iconParams);
-        } else {
-            String mark = blocked ? "国内入口异常\n暂不可用" : locked ? "锁定" : checked ? "✓" : usable ? "可用" : "不可用";
-            int markColor = blocked ? ThemePalette.tonal(ThemePalette.C_FFFF9292) : locked ? ThemePalette.current().secondary
-                    : checked ? ThemePalette.current().accent : ThemePalette.current().muted;
-            TextView state = label(mark, checked && !locked ? 26 : 14, markColor, checked && !blocked);
-            state.setGravity(Gravity.CENTER);
-            state.setPadding(dp(10), 0, 0, 0);
+        names.addView(delay,new LinearLayout.LayoutParams(-2,-2));
+        row.addView(names,new LinearLayout.LayoutParams(0,-2,1));
+        boolean full="已满".equals(notice);
+        if((usable || full) && load.label!=0){
+            if(full)row.addView(label(notice,14,ThemePalette.ERROR,false));
+            row.addView(new RouteLoadIcon(this,load),new LinearLayout.LayoutParams(dp(24),dp(20)));
+        }else{
+            int color=usable?ThemePalette.current().accent:
+                    node.optBoolean("maintenance")?ThemePalette.WARNING:
+                    DeviceClient.ingressBlocked(node)?ThemePalette.ERROR:ThemePalette.current().muted;
+            TextView state=label(usable?(checked?"✓":"可用"):notice,14,color,false);
+            state.setPadding(dp(8),0,0,0);
             row.addView(state);
         }
         row.setContentDescription(canonicalName + "，" + tierName(node.optInt("tier"))
                 + "，" + reason + (checked ? "，已选择" : "")
-                + (load.label == 0 ? "" : "，" + getString(load.label)));
+                + (!usable && !full || load.label == 0 ? "" : "，" + getString(load.label)));
         row.setFocusable(true);
         row.setOnClickListener(v -> choose(node));
         return row;
@@ -338,6 +336,10 @@ public final class RoutesActivity extends ClientActivity {
     private void choose(JSONObject node) {
         if (busy || choosing || isRefreshing() || !ownsDisplayedRoutes()) return;
         String id = node.optString("id");
+        if(node.optBoolean("maintenance")||node.optBoolean("disabled")||node.optBoolean("no_nodes")){
+            message.setText(DeviceClient.routeNotice(node));
+            return;
+        }
         if (DeviceClient.RouteLoad.of(node) == DeviceClient.RouteLoad.FULL) {
             DeviceClient.RouteLoad.warnFull(this);
             return;

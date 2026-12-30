@@ -32,7 +32,7 @@ final class FailbackDiagnostics {
         final Round round;
         final int seq;
         final String endpoint,network;
-        boolean started,responded,failed;
+        boolean started,responded,failed,excluded;
         Candidate(Round r,int seq,String endpoint,String network){
             this.round=r;this.seq=seq;this.endpoint=endpoint;this.network=network;
         }
@@ -46,13 +46,22 @@ final class FailbackDiagnostics {
     }
     synchronized void connected(long now){if(connected<0)connected=now;}
 
+    private Slot forGeneration(int slot,int generation,long now){
+        Slot s=slots[slot];
+        if(generation<s.generation)return null;
+        if(generation>s.generation){
+            if(s.round!=null)end(s.round,"replaced",now);
+            slots[slot]=s=new Slot();
+            s.generation=generation;
+        }
+        return s;
+    }
+
     synchronized void waiting(int slot,int generation,long now,long probeAt,boolean relay,boolean configured,
                               boolean direct,boolean healthy){
-        if(sink==null||connected<0||closed||!direct||(!configured&&!relay))return;
-        Slot s=slots[slot];
-        if(s.generation!=generation){
-            s.generation=generation;s.waiting="";s.eligibleSince=-1;s.overdue=false;s.due=-1;s.misses=0;
-        }
+        if(sink==null||connected<0||closed)return;
+        Slot s=forGeneration(slot,generation,now);
+        if(s==null||!direct||(!configured&&!relay))return;
         // Waiting is called only if probesDue returned no candidates. If the
         // scheduler moved the deadline, eligible relays were still cooling down.
         boolean cooling=s.due>0&&((now>=s.due&&probeAt>s.due)
@@ -77,8 +86,10 @@ final class FailbackDiagnostics {
 
     synchronized Round start(int slot,int generation,long now,long next,int count){
         if(closed||sink==null)return null;
-        Slot s=slots[slot];
-        s.generation=generation;s.waiting="waiting";s.due=-1;s.overdue=false;s.eligibleSince=now;
+        Slot s=forGeneration(slot,generation,now);
+        if(s==null)return null;
+        if(s.round!=null)end(s.round,"replaced",now);
+        s.waiting="waiting";s.due=-1;s.overdue=false;s.eligibleSince=now;
         int id=add("failback_round_started",fields("slot",slot,"path","direct","path_generation",generation,
                 "candidates",count,"misses",s.misses,"next_ms",Math.max(0,next-now)));
         s.round=id>0?new Round(slot,id,generation,now,next):null;
@@ -104,11 +115,17 @@ final class FailbackDiagnostics {
             c.responded=true;
         }
         if(code.equals("candidate_started"))c.started=true;
-        if(code.endsWith("_failed")||code.equals("candidate_no_result"))c.failed=true;
+        if(code.endsWith("_failed")||code.equals("candidate_no_result")){
+            c.failed=true;
+            c.excluded=switch(issue==null?"":issue){
+                case "revoked","replaced","stopped","cancelled","network_changed","selected","superseded","changed" -> true;
+                default -> false;
+            };
+        }
         add(code,info(c.round,c,c.round.generation,"relay",issue,rtt));
     }
     synchronized void committed(Candidate c,int generation,long now){
-        if(c==null||c.round.ended||closed)return;
+        if(c==null||c.failed||c.round.ended||closed||slots[c.round.slot].round!=c.round)return;
         Round r=c.round;
         for(Candidate other:r.candidates)if(other!=c&&!other.failed&&!other.responded)
             stage(other,"candidate_no_result","selected",-1);
@@ -127,6 +144,10 @@ final class FailbackDiagnostics {
         r.ended=true;
         if(s.round==r)s.round=null;
         boolean timeout="timeout".equals(reason);
+        if(timeout && r.candidates.stream().noneMatch(c->c.failed&&!c.excluded)){
+            reason="cancelled";
+            timeout=false;
+        }
         if(timeout){s.misses++;s.due=r.next;}
         else {s.waiting="";s.due=-1;}
         long wait=timeout?Math.max(0,r.next-now):0;

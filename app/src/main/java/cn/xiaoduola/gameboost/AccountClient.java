@@ -282,7 +282,9 @@ final class AccountClient {
         JSONObject pick=null;
         for(int i=0;i<nodes.length();i++){
             JSONObject node=nodes.getJSONObject(i);
-            if (DeviceClient.ingressBlocked(node) || DeviceClient.RouteLoad.of(node)==DeviceClient.RouteLoad.FULL) continue;
+            if (node.optBoolean("maintenance") && node.getString("id").equals(previous)) return node;
+            if (node.optBoolean("maintenance") || node.optBoolean("disabled") || node.optBoolean("no_nodes")
+                    || DeviceClient.ingressBlocked(node) || DeviceClient.RouteLoad.of(node)==DeviceClient.RouteLoad.FULL) continue;
             if (node.getString("id").equals(previous)) return node;
             if (node.optBoolean("usable") && (pick==null || node.optBoolean("preferred"))) pick=node;
         }

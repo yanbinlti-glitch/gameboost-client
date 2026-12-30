@@ -98,4 +98,44 @@ public class FailbackDiagnosticsTest {
         broken.signal("LinkAbnormal",0,"original return-path validation not confirmed",5800);
         broken.stage(broken.prepare(broken.start(0,1,12200,27200,1),"a","cellular"),"candidate_started",null,-1);
     }
+
+    @Test public void generationBoundaryWithoutWaitingRejectsLateCallbacks(){
+        fb.connected(0);
+        for(int i=0;i<2;i++){
+            var r=fb.start(0,1,1000+i*15000,16000+i*15000,1);
+            fb.stage(fb.prepare(r,"n","wifi"),"candidate_started",null,-1);
+            fb.end(r,"timeout",5600+i*15000);
+        }
+        var old=fb.start(0,1,31000,46000,1);
+        var stale=fb.prepare(old,"n","wifi");
+        var fresh=fb.start(0,2,32000,47000,1);
+        fb.committed(stale,3,32001);
+        assertFalse(events.contains("failback_committed"));
+        fb.stage(fb.prepare(fresh,"n","wifi"),"candidate_started",null,-1);
+        fb.end(fresh,"timeout",36600);
+        assertEquals(1,rows.get(rows.size()-1).optInt("misses"));
+        assertNull(fb.start(0,1,50000,65000,1));
+        assertFalse(events.contains("failback_alert"));
+    }
+    @Test public void failedCommitCannotBeRevivedAndWaitingResets(){
+        var r=fb.start(0,1,1,15001,1);
+        var c=fb.prepare(r,"n","wifi");
+        fb.stage(c,"candidate_challenge_ok",null,50);
+        fb.stage(c,"failback_commit_failed","commit",-1);
+        fb.committed(c,2,200);
+        fb.end(r,"timeout",4501);
+        assertFalse(events.contains("failback_committed"));
+        assertEquals(1,rows.get(events.indexOf("failback_backoff")).optInt("misses"));
+        fb.connected(5000);
+        fb.waiting(0,2,6000,8000,true,true,true,true);
+        assertNull(fb.start(0,1,9000,24000,1));
+        fb.start(0,2,9000,24000,1);
+        assertEquals(0,rows.get(rows.size()-1).optInt("misses"));
+    }
+    @Test public void revokedOnlyIsNotAFailure(){
+        var r=fb.start(0,1,1,15001,1);
+        fb.stage(fb.prepare(r,"n","wifi"),"candidate_no_result","revoked",-1);
+        fb.end(r,"timeout",4600);
+        assertFalse(events.contains("failback_backoff"));
+    }
 }

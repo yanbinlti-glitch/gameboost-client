@@ -118,7 +118,7 @@ public class RoutesUiTest {
             RoutesActivity activity=controller.get();
             activity.renderNodes(nodes);
             View decor=activity.getWindow().getDecorView();
-            assertTrue(text(decor).contains("国内入口异常\n暂不可用"));
+            assertTrue(text(decor).contains("入口异常"));
             decor.findViewWithTag("route:us").performClick();
             assertTrue(text(decor).contains("国内设备握手超时"));
             assertEquals("",AccountClient.selected(activity));
@@ -242,6 +242,49 @@ public class RoutesUiTest {
                     image.recycle();
                 }
             }
+        }
+    }
+
+    @Test public void compatibleRouteStatus() throws Exception {
+        var old=node("old","旧版",0,false,false).put("reason","线路维护中或入口未就绪");
+        assertEquals("暂不可用",DeviceClient.routeNotice(old));
+        assertEquals("暂无节点",DeviceClient.routeNotice(old.put("no_nodes",true)));
+        assertEquals("已停用",DeviceClient.routeNotice(old.put("disabled",true)));
+        assertEquals("需要会员",DeviceClient.routeNotice(old.put("disabled",false).put("locked",true)));
+    }
+
+    @Test public void candidate106MaintenanceOverridesSelectionAndLatency() throws Exception {
+        try(var c=Robolectric.buildActivity(RoutesActivity.class).create()){
+            var activity=c.get();
+            var row=node("maint","香港",0,true,false).put("maintenance",true)
+                .put("latency_host","192.0.2.1").put("ingress_status","port_down");
+            AccountClient.select(activity,row);
+            JSONArray demo=new JSONArray().put(row).put(node("ph","菲律宾",0,true,false))
+                .put(node("id","印尼",0,false,false).put("ingress_status","port_down"));
+            activity.renderNodes(demo);
+            RouteSheet sheet=new RouteSheet(activity,()->{});
+            sheet.render(demo);
+            var field=RouteSheet.class.getDeclaredField("body");
+            field.setAccessible(true);
+            View panel=(View)field.get(sheet);
+            assertTrue(text(panel).contains("线路维护中"));
+            String dir=System.getProperty("gb.qa.output");
+            if(dir!=null) for(View v:new View[]{activity.getWindow().getDecorView(),panel}){
+                int w=393;
+                v.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(852,v==panel?View.MeasureSpec.AT_MOST:View.MeasureSpec.EXACTLY));
+                v.layout(0,0,w,v.getMeasuredHeight());
+                Bitmap bmp=Bitmap.createBitmap(w,v.getHeight(),Bitmap.Config.ARGB_8888);
+                NativeRender.draw(v,new Canvas(bmp));
+                new File(dir).mkdirs();
+                try(var out=new FileOutputStream(new File(dir,v==panel?"sheet.png":"activity.png"))){
+                    bmp.compress(Bitmap.CompressFormat.PNG,100,out);
+                }
+            }
+            sheet.close();
+            View card=activity.getWindow().getDecorView().findViewWithTag("route:maint");
+            assertTrue(text(card).contains("线路维护中"));
+            assertFalse(text(card).contains("待测速"));
         }
     }
 }

@@ -204,6 +204,16 @@ final class DeviceClient {
 
     static final String INGRESS_REPORT="/api/client/ingress-report";
 
+    static String routeNotice(JSONObject node) {
+        if (node.optBoolean("maintenance")) return "线路维护中";
+        if (node.optBoolean("disabled")) return "已停用";
+        if (ingressBlocked(node)) return "入口异常";
+        if (node.optBoolean("locked")) return "需要会员";
+        if (RouteLoad.of(node)==RouteLoad.FULL) return "已满";
+        if (node.optBoolean("no_nodes")) return "暂无节点";
+        return node.optBoolean("usable") ? "" : "暂不可用";
+    }
+
     static boolean ingressBlocked(JSONObject route) {
         return switch (route.optString("ingress_status")) {
             case "suspected_blocked", "port_down" -> true;
